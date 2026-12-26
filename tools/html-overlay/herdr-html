@@ -1,0 +1,312 @@
+#!/usr/bin/env python3
+"""Open a local HTML file in a floating WKWebView panel over the Herdr window (macOS).
+
+A small stand-in for agterm's HTML overlay: the page gets `window.agterm.request(cmd, {target, args})`
+with `session.overlay.submit` and `session.overlay.close` (plus `session.overlay.resize`), and the
+outcome is kept in a small state directory so a script can wait for it.
+
+Usage:
+  herdr-html open --html FILE [--js] [--width N] [--height N] [--size-percent N]
+                  [--title T] [--id ID] [--result PATH]
+  herdr-html state ID          print {"outcome": "pending"|"submitted"|"dismissed"|"error", ...}
+  herdr-html close ID          dismiss an open page
+  herdr-html wait ID           poll state until an outcome arrives, then print it
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+SWIFT_SOURCE = HERE / "HtmlOverlay.swift"
+STATE_ROOT = Path(tempfile.gettempdir()) / "herdr-html"
+POLL_SECONDS = 0.05
+
+
+def state_dir(page_id: str) -> Path:
+    return STATE_ROOT / page_id
+
+
+def result_path(page_id: str) -> Path:
+    pointer = state_dir(page_id) / "result-path"
+    if pointer.exists():
+        try:
+            return Path(pointer.read_text(encoding="utf-8").strip())
+        except OSError:
+            pass
+    return state_dir(page_id) / "result.json"
+
+
+def pid_path(page_id: str) -> Path:
+    return state_dir(page_id) / "pid"
+
+
+def ready_path(page_id: str) -> Path:
+    return state_dir(page_id) / "ready"
+
+
+def log_path(page_id: str) -> Path:
+    return state_dir(page_id) / "helper.log"
+
+
+def atomic_write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + f".tmp-{os.getpid()}")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def find_swiftc() -> str:
+    for candidate in ("/usr/bin/swiftc", "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc"):
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    found = subprocess.run(["xcrun", "--find", "swiftc"], capture_output=True, text=True, check=False)
+    if found.returncode == 0 and found.stdout.strip():
+        return found.stdout.strip()
+    raise RuntimeError("swiftc is required (install Xcode Command Line Tools)")
+
+
+def helper_binary() -> Path:
+    if not SWIFT_SOURCE.is_file():
+        raise RuntimeError(f"the Swift source is missing: {SWIFT_SOURCE}")
+    digest = hashlib.sha256(SWIFT_SOURCE.read_bytes()).hexdigest()[:16]
+    cache = Path.home() / "Library" / "Caches" / "herdr-html" / digest
+    cache.mkdir(parents=True, exist_ok=True)
+    binary = cache / "HtmlOverlay"
+    if binary.is_file() and os.access(binary, os.X_OK):
+        return binary
+    tmp = cache / f"HtmlOverlay.build-{os.getpid()}"
+    swiftc = find_swiftc()
+    res = subprocess.run(
+        [swiftc, "-O", "-swift-version", "5", "-framework", "AppKit", "-framework", "WebKit",
+         "-o", str(tmp), str(SWIFT_SOURCE)],
+        capture_output=True, text=True, check=False,
+    )
+    if res.returncode != 0:
+        tmp.unlink(missing_ok=True)
+        detail = (res.stderr or res.stdout).strip()
+        raise RuntimeError(f"could not build HtmlOverlay.swift:\n{detail}")
+    os.chmod(tmp, 0o755)
+    os.replace(tmp, binary)
+    return binary
+
+
+def herdr_home() -> Path:
+    return Path(os.environ.get("HERDR_APP_HOME") or (Path.home() / ".config" / "herdr-app"))
+
+
+def is_dark() -> bool:
+    res = subprocess.run(["defaults", "read", "-g", "AppleInterfaceStyle"], capture_output=True, text=True, check=False)
+    return res.stdout.strip().lower() == "dark"
+
+
+def theme_css() -> tuple[str, str]:
+    """Return (css, background). Uses the active Herdr theme when it can be read."""
+    dark = is_dark()
+    fallback_bg = "#1e1e2e" if dark else "#eff1f5"
+    fallback_fg = "#cdd6f4" if dark else "#4c4f69"
+    palette = [
+        "#45475a", "#f38ba8", "#a6e3a1", "#f9e2af", "#89b4fa", "#f5c2e7", "#94e2d5", "#bac2de",
+        "#585b70", "#f38ba8", "#a6e3a1", "#f9e2af", "#89b4fa", "#f5c2e7", "#94e2d5", "#a6adc8",
+    ]
+    background, foreground = fallback_bg, fallback_fg
+    try:
+        settings = json.loads((herdr_home() / "settings.json").read_text(encoding="utf-8"))
+        theme = settings.get("theme")
+        if isinstance(theme, dict):
+            name = theme.get("dark" if dark else "light")
+        elif isinstance(theme, str):
+            name = theme
+        else:
+            name = None
+        if name:
+            theme_file = herdr_home() / "themes" / f"{name}.json"
+            if theme_file.is_file():
+                cfg = json.loads(theme_file.read_text(encoding="utf-8"))
+                background = cfg.get("background") or background
+                foreground = cfg.get("foreground") or foreground
+                if isinstance(cfg.get("ansi"), list) and len(cfg["ansi"]) == 16:
+                    palette = cfg["ansi"]
+    except (OSError, ValueError):
+        pass
+    slots = " ".join(f"--agterm-color-{i}: {c};" for i, c in enumerate(palette))
+    css = (
+        ":where(html) { "
+        f"color-scheme: {'dark' if dark else 'light'}; color: {foreground}; "
+        f"--agterm-background: {background}; --agterm-foreground: {foreground}; {slots} "
+        "}"
+    )
+    return css, background
+
+
+def cmd_open(args: argparse.Namespace) -> int:
+    html = Path(args.html).expanduser().resolve()
+    if not html.is_file():
+        print(f"herdr-html: no such file: {html}", file=sys.stderr)
+        return 1
+    page_id = args.id or uuid.uuid4().hex
+    folder = state_dir(page_id)
+    folder.mkdir(parents=True, exist_ok=True)
+    res_path = Path(args.result).expanduser().resolve() if args.result else state_dir(page_id) / "result.json"
+    res_path.parent.mkdir(parents=True, exist_ok=True)
+    res_path.unlink(missing_ok=True)
+    atomic_write(folder / "result-path", str(res_path))
+    ready = ready_path(page_id)
+    ready.unlink(missing_ok=True)
+    pid_file = pid_path(page_id)
+    pid_file.unlink(missing_ok=True)
+    css, background = theme_css()
+    css_file = folder / "theme.css"
+    atomic_write(css_file, css)
+    try:
+        binary = helper_binary()
+    except RuntimeError as exc:
+        print(f"herdr-html: {exc}", file=sys.stderr)
+        return 1
+    command = [
+        str(binary),
+        "--html", str(html),
+        "--size-percent", str(args.size_percent),
+        "--result", str(res_path),
+        "--ready", str(ready),
+        "--pid", str(pid_file),
+        "--theme-css", str(css_file),
+        "--background", background,
+        "--host", args.host,
+    ]
+    if args.js:
+        command.append("--js")
+    if args.width is not None:
+        command += ["--width", str(args.width)]
+    if args.height is not None:
+        command += ["--height", str(args.height)]
+    if args.title:
+        command += ["--title", args.title]
+    log = log_path(page_id).open("a", encoding="utf-8")
+    proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+    log.close()
+    deadline = time.time() + (10 if args.wait_ready else 2)
+    while time.time() < deadline:
+        if ready.exists():
+            text = ready.read_text(encoding="utf-8", errors="replace").strip()
+            if text == "ok":
+                print(json.dumps({"id": page_id, "result": str(res_path)}))
+                return 0
+            print(f"herdr-html: {text or 'page failed to load'}", file=sys.stderr)
+            return 1
+        if proc.poll() is not None:
+            detail = log_path(page_id).read_text(encoding="utf-8", errors="replace").strip()
+            print(f"herdr-html: overlay exited before loading the page{': ' + detail if detail else ''}", file=sys.stderr)
+            return 1
+        time.sleep(POLL_SECONDS)
+    # The process exists but is slow; leave it running and report the page as open.
+    stdout = json.dumps({"id": page_id, "result": str(res_path)})
+    print(stdout)
+    return 0
+
+
+def read_state(page_id: str) -> dict:
+    path = result_path(page_id)
+    if path.exists():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and data.get("outcome") in ("submitted", "dismissed"):
+                return data
+        except (OSError, ValueError):
+            pass
+    pid_file = pid_path(page_id)
+    if pid_file.exists():
+        try:
+            pid = int(pid_file.read_text(encoding="utf-8").strip())
+            os.kill(pid, 0)
+            return {"outcome": "pending"}
+        except (OSError, ValueError):
+            pass
+    if not state_dir(page_id).exists():
+        return {"outcome": "error", "error": f"no such page: {page_id}"}
+    return {"outcome": "error", "error": "the page closed without an outcome"}
+
+
+def cmd_state(args: argparse.Namespace) -> int:
+    print(json.dumps(read_state(args.page_id)))
+    return 0
+
+
+def cmd_close(args: argparse.Namespace) -> int:
+    page_id = args.page_id
+    path = result_path(page_id)
+    if not path.exists():
+        atomic_write(path, json.dumps({"outcome": "dismissed", "value": ""}))
+    pid_file = pid_path(page_id)
+    if pid_file.exists():
+        try:
+            pid = int(pid_file.read_text(encoding="utf-8").strip())
+            os.kill(pid, signal.SIGTERM)
+        except (OSError, ValueError):
+            pass
+    print(json.dumps({"outcome": "dismissed", "value": ""}))
+    return 0
+
+
+def cmd_wait(args: argparse.Namespace) -> int:
+    while True:
+        data = read_state(args.page_id)
+        if data.get("outcome") != "pending":
+            print(json.dumps(data))
+            return 0 if data.get("outcome") in ("submitted", "dismissed") else 1
+        time.sleep(0.25)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="open a local HTML page over the Herdr window")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_open = sub.add_parser("open")
+    p_open.add_argument("--html", required=True)
+    p_open.add_argument("--js", action="store_true")
+    p_open.add_argument("--chromeless", action="store_true", help="accepted for agterm compatibility")
+    p_open.add_argument("--width", type=float)
+    p_open.add_argument("--height", type=float)
+    p_open.add_argument("--size-percent", type=float, default=95)
+    p_open.add_argument("--title", default="")
+    p_open.add_argument("--id", default="")
+    p_open.add_argument("--result", default="")
+    p_open.add_argument("--target", default="", help="accepted for agterm compatibility")
+    p_open.add_argument("--pane", default="", help="accepted for agterm compatibility")
+    p_open.add_argument("--host", default="Herdr")
+    p_open.add_argument("--wait-ready", action="store_true", default=True)
+
+    p_state = sub.add_parser("state")
+    p_state.add_argument("page_id")
+    p_close = sub.add_parser("close")
+    p_close.add_argument("page_id")
+    p_wait = sub.add_parser("wait")
+    p_wait.add_argument("page_id")
+
+    args = parser.parse_args()
+    if args.cmd == "open":
+        return cmd_open(args)
+    if args.cmd == "state":
+        return cmd_state(args)
+    if args.cmd == "close":
+        return cmd_close(args)
+    if args.cmd == "wait":
+        return cmd_wait(args)
+    return 2
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)

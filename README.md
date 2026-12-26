@@ -352,3 +352,45 @@ The code is under the MIT license (`LICENSE`).
 The frames of the cats `pixel-right` and `pixel-right-2x` come from the bitmaps of
 [zmk-dongle-display-view](https://github.com/mctechnology17/zmk-dongle-display-view), which is under the
 MIT license. The notice and the changes are in `NOTE.md` in each cat folder.
+
+## HTML overlays and webrev
+
+Herdr's mods draw GPUI, not HTML: `TextView.html` renders rich text without CSS or JavaScript, and
+a mod has no web view. For a real HTML page, `tools/html-overlay/` has a small macOS helper that
+opens a WKWebView panel over the Herdr window and exposes the part of agterm's page bridge that
+pages use:
+
+- `window.agterm.request('session.overlay.submit', {args: {value}})` records the answer and closes
+  the panel;
+- `window.agterm.request('session.overlay.close', {})` dismisses it;
+- `window.agterm.request('session.overlay.resize', {args: {width, height, sizePercent}})` resizes it.
+
+The helper compiles itself once with `swiftc` into `~/Library/Caches/herdr-html`. It reads the
+theme from `settings.json` and `themes/` and follows the Herdr window. The panel stays visible when
+another application is in front and hides when the Herdr window is not on a screen. It needs macOS
+and the Xcode Command Line Tools. Close the panel with
+`herdr-html close <id>`, `⌘W`, or `Esc` when the page itself did not use `Esc`; a page can also call
+`session.overlay.close` (webrev's Cancel button does).
+
+```sh
+tools/html-overlay/herdr-html open --html page.html --js
+tools/html-overlay/herdr-html state <page-id>
+tools/html-overlay/herdr-html close <page-id>
+```
+
+`tools/webrev/` is an adaptation of agterm's `annotate-document` cookbook (see `NOTICE.md`): it
+renders a markdown, text or HTML page in that panel and returns the annotations to the agent. It
+finds `herdr-html` next to it in the repository; to use another `herdr-html`, put it on `PATH` or
+set `HERDR_HTML`.
+
+```sh
+tools/webrev/scripts/webrev.py review docs/plan.md --output /tmp/webrev-result
+tools/webrev/scripts/webrev.py review page.html --render
+tools/webrev/scripts/webrev.py result <page-id>
+tools/webrev/scripts/webrev.py wait <page-id>
+```
+
+To give Claude Code the skill, copy `tools/webrev/` to `~/.claude/skills/webrev/` and make
+`herdr-html` reachable (for example `ln -s "$PWD/tools/html-overlay/herdr-html" ~/.local/bin/`).
+For Codex, copy it to `~/.codex/skills/webrev/` the same way. `webrev.py` no longer needs
+`AGTERM_SESSION_ID`; the panel is positioned from the Herdr window itself.
