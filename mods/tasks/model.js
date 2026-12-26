@@ -202,15 +202,35 @@ export const HOME = "tasks.home";
 export const ASKS = ["blocked", "done"];
 export const readStack = (value) => (Array.isArray(value) ? value.filter((id) => typeof id === "string") : []);
 
+// The pages that wait for an answer: the shared value of the mod web-page, { tab id: overlay id }. An
+// entry counts only while that overlay is over the tab, so an old one does no harm.
+export const PAGES = "web-page.asks";
+// The address of the page of a tab in the stack, beside the addresses of the agents.
+export const pageOf = (tab) => `page:${tab}`;
+
+// The spaces with the status "blocked" on each tab whose page waits for an answer, and on its space:
+// the page asks for the eyes like an agent that waits.
+export function withPages(spaces, asks) {
+  const waits = (tab) => Boolean(tab.overlay) && asks?.[tab.id] === tab.overlay;
+  return spaces.map((s) => (s.tabs?.some(waits)
+    ? { ...s, status: "blocked", tabs: s.tabs.map((tab) => (waits(tab) ? { ...tab, status: "blocked", page: true } : tab)) } : s));
+}
+
+// The pages of the spaces in the form that `attend` and `jump` take agents: one for each tab, so
+// that a page is seen to start asking. It has the focus while its tab is shown.
+export const pages = (spaces) => spaces.flatMap((s) => (s.tabs ?? []).map((tab) => (
+  { address: pageOf(tab.id), status: tab.page ? "blocked" : null, space: s.id, tab: tab.id, focused: Boolean(s.active && tab.active) })));
+
 // The stack after a look at the statuses. `before` and `now`: { address: status } at the last look
-// and at this one; `active`: the agent that has the focus. An agent that starts to ask goes on top
+// and at this one; `active`: the agent that has the focus, or a list of them. An agent that starts to ask goes on top
 // (not the one with the focus, and not one that the last look did not know: after a start of the
 // mod its earlier status is not known). An agent leaves the stack when it gets the focus, when it
 // no longer asks, and when it is gone. null: nothing changes.
 export function attend(stack, before, now, active) {
-  let next = stack.filter((id) => id !== active && ASKS.includes(now[id]));
+  const shown = [active].flat();
+  let next = stack.filter((id) => !shown.includes(id) && ASKS.includes(now[id]));
   for (const id of Object.keys(now)) {
-    if (id === active || !(id in before)) continue;
+    if (shown.includes(id) || !(id in before)) continue;
     if (ASKS.includes(now[id]) && !ASKS.includes(before[id])) next = [...next.filter((x) => x !== id), id];
   }
   return next.length === stack.length && next.every((id, i) => id === stack[i]) ? null : next;

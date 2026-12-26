@@ -142,6 +142,33 @@ console.log("model: all checks passed");
   assert.equal(to([], A("a"), "h", "h", P("h")), null);
   assert.equal(to([], [], "h", "x", P()), null);
   assert.equal(to([], [], null, "x", P("a")), null);
+  // a page that waits for an answer: its tab and its space ask, and the jump goes to the tab
+  const S = (shown, overlay = "o1") => [
+    { id: "s1", active: shown === "t1", status: null, tabs: [{ id: "t1", active: true, status: null, overlay: null }] },
+    { id: "s2", active: shown !== "t1", status: "working", tabs: [
+      { id: "t2", active: shown !== "t3", status: "working", overlay }, { id: "t3", active: shown === "t3", status: null, overlay: null }] },
+  ];
+  const seen = (spaces, asks) => m.withPages(spaces, asks).flatMap((s) => [s.status, ...s.tabs.map((tab) => tab.status)]);
+  assert.deepEqual(seen(S("t1"), { t2: "o1" }), [null, null, "blocked", "blocked", null]);
+  // another overlay (lazygit), an old entry, no value
+  for (const [overlay, asks] of [["o2", { t2: "o1" }], [null, { t2: "o1" }], ["o1", undefined], ["o1", {}]]) {
+    assert.deepEqual(seen(S("t1", overlay), asks), [null, null, "working", "working", null]);
+  }
+  const look = (before, stack, spaces, asks) => {
+    const list = m.pages(m.withPages(spaces, asks));
+    const now = Object.fromEntries(list.map((p) => [p.address, p.status]));
+    return [now, m.attend(stack, before, now, list.filter((p) => p.focused).map((p) => p.address)) ?? stack, list];
+  };
+  let [state, stack, list] = look({}, [], S("t1"), {});
+  [state, stack, list] = look(state, stack, S("t1"), { t2: "o1" });
+  assert.deepEqual(stack, ["page:t2"]);
+  assert.equal(m.jump(stack, list, "s1", "s1", P("s1", "s2")).agent.tab, "t2");
+  // shown: it leaves; another tab of the same space does not count as shown
+  assert.deepEqual(look(state, stack, S("t3"), { t2: "o1" })[1], ["page:t2"]);
+  assert.deepEqual(look(state, stack, S("t2"), { t2: "o1" })[1], []);
+  // answered: the overlay is gone
+  assert.deepEqual(look(state, stack, S("t1", null), { t2: "o1" })[1], []);
+  console.log("model: pages passed");
   // the names of the menu
   const git = { 1: { repo: "r", branch: "a" }, 2: { repo: "r", branch: "b" }, 3: { cwd: "/x" } };
   const L = (...ids) => ids.map((id) => ({ id, name: `n${id}` }));

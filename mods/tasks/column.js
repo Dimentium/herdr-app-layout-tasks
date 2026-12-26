@@ -3,7 +3,7 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { agents, appHome, checking, closeOverlay, exec, hc, home, layout, machines, nextCommand, notify, openOverlay, panes, readTextFile, run, setShared, settings, shared, spaces, terminals, window } from "herdr";
-import { HOME, KEY, MARKS, STACK, TOOL_LABEL, allIds, attend, childTabs, empty, firstTab, foldGroup, groupOf, heir, hiddenStatus, hiddenTerminals, hideTarget, homeFolder, homeMachine, jump, keyOf, leadPane, look, machineOf, mainGroup, neighbourGroup, nextTab, place, placeNames, prune, qualify, read, readMarks, readStack, round, rowStatus, sendTo, settleMarks, spaceLabels, step, stops, tabLabel, toggleMark, worst } from "./model.js";
+import { HOME, KEY, MARKS, STACK, TOOL_LABEL, allIds, attend, childTabs, empty, firstTab, foldGroup, groupOf, heir, hiddenStatus, hiddenTerminals, hideTarget, homeFolder, homeMachine, jump, keyOf, leadPane, look, machineOf, mainGroup, neighbourGroup, nextTab, PAGES, pageOf, pages, place, placeNames, prune, qualify, read, readMarks, readStack, round, rowStatus, sendTo, settleMarks, spaceLabels, step, stops, tabLabel, toggleMark, withPages, worst } from "./model.js";
 import { REQUEST, gitOf, mutate, newSpaceId, showFirst, tabPlace, termOf } from "./place.js";
 import { MENU, openMenu } from "./menu.js";
 import { FILE, columnSettings, parseSettings } from "./settings-core.js";
@@ -82,7 +82,7 @@ export class Column {
   // The groups against the spaces of the app. Called on every render; writes only on a change.
   sync() {
     this.endTools();
-    const sp = spaces();
+    const sp = withPages(spaces(), shared(PAGES));
     const now = Date.now();
     const stored = read(shared(KEY));
     const first = !stored;
@@ -174,11 +174,11 @@ export class Column {
     if (!window()?.visible) return;
     if (!checking() && Date.now() - this.fileAt >= SETTINGS_EVERY) this.readSettings(cx);
     const now = Date.now();
-    const sp = spaces();
-    // The stack of the agents that asked for the eyes.
-    const agentList = agents();
+    const sp = withPages(spaces(), shared(PAGES));
+    // The stack of the agents, and of the pages, that asked for the eyes.
+    const agentList = [...agents(), ...pages(sp)];
     const asks = Object.fromEntries(agentList.map((a) => [a.address, a.status]));
-    const stack = attend(readStack(shared(STACK)), this.asks, asks, agentList.find((a) => a.focused)?.address ?? null);
+    const stack = attend(readStack(shared(STACK)), this.asks, asks, agentList.filter((a) => a.focused).map((a) => a.address));
     this.asks = asks;
     if (stack) setShared(STACK, stack);
     for (const id of Object.keys(this.status)) if (!sp.some((s) => s.id === id)) delete this.status[id];
@@ -378,16 +378,19 @@ export class Column {
       const next = active ? toggleMark(readMarks(shared(MARKS)), active, this.status[active], Date.now()) : null;
       if (next) setShared(MARKS, next);
     } else if (name === "attention") {
-      // The newest agent that asked for the eyes and was not shown since: its space, its tab and
-      // its pane. When there is none, the space "home".
+      // The newest agent or page that asked for the eyes and was not shown since: its space, its tab
+      // and its pane. When there is none, the space "home".
       const stack = readStack(shared(STACK));
-      const to = jump(stack, agents(), shared(HOME), active, present);
+      const to = jump(stack, [...agents(), ...pages(sp)], shared(HOME), active, present);
       if (!to) return;
       const id = to.agent?.space ?? to.space;
       if (id !== active) this.jumped = id;
       if (to.agent) {
         setShared(STACK, stack.filter((x) => x !== to.agent.address));
-        run("agent.focus", { terminal: to.agent.address });
+        if (to.agent.address === pageOf(to.agent.tab)) {
+          run("space.select", { id });
+          run("tab.select", { id: to.agent.tab });
+        } else run("agent.focus", { terminal: to.agent.address });
       } else run("space.select", { id });
     } else if (name === "back") {
       // The space that was shown before this one, whoever chose it. The space that the key

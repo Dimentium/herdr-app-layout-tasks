@@ -246,7 +246,9 @@ def bind(spec: dict) -> Page:
 def open_overlay(server: Page, spec: dict) -> str:
     size = {k: spec[k] for k in ("width", "height") if spec[k]}
     return herdr("do", "overlay.open", json.dumps({
-        "tab": spec["tab"], "mod": MOD, "props": {"url": server.origin + server.prefix},
+        "tab": spec["tab"], "mod": MOD,
+        # a page that the close keys may close only shows something; any other one waits for the user
+        "props": {"url": server.origin + server.prefix, "tab": spec["tab"], "asks": not spec["close_keys"]},
         "width": spec["size"], "height": spec["size"], **size, "closeKeys": spec["close_keys"],
     }))["overlay"]
 
