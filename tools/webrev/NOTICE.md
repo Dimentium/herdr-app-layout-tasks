@@ -29,5 +29,6 @@ The page vendors markdown-it 14.1.0 and highlight.js 11.11.1; their license text
 in `assets/`.
 
 Changes in this copy: the overlay opens through `tools/html-overlay/herdr-html` instead of
-`agtermctl`, the status/tree/session plumbing is replaced by the helper's result file, and the
+`agtermctl`, the page answers with `fetch` instead of `window.agterm.request`, the
+status/tree/session plumbing is replaced by the helper's result file, `--pane` is gone, and the
 environment hook no longer depends on `AGTERM_*` variables.

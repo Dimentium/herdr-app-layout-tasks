@@ -6,7 +6,7 @@ allowed-tools: Bash(${CLAUDE_SKILL_DIR}/scripts/webrev.py:*)
 
 # webrev
 
-Requires macOS and the `herdr-html` helper (in this repository at `tools/html-overlay/herdr-html`; put it on PATH or set `HERDR_HTML`).
+Requires macOS, a herdr-app with overlays over a tab and native web views, and the `herdr-html` helper (in this repository at `tools/html-overlay/herdr-html`; put it on PATH or set `HERDR_HTML`).
 
 ## Launch
 
@@ -14,7 +14,7 @@ Create a backup directory first, then run the script. In Codex, run it as "In Co
 In Claude Code, run it as a background Bash call (`run_in_background: true`). Read the
 task's output once: the `webrev: page <id>` line means the page is open, and an error there is handled before the
 turn ends. Tell the user the page is open and end the turn. Do not poll, relaunch or stop the task: its completion
-brings the result. While a page waits, the panel floats over the Herdr window and follows it. If the task was killed
+brings the result. While a page waits, it covers the tab of this terminal and no other. If the task was killed
 instead, the page stays open: pick it up again with `wait` (see below).
 
 ```bash
@@ -25,13 +25,12 @@ mktemp -d /tmp/webrev-XXXXXX
 The backup path must not exist beforehand: a missing file means no outcome was recorded, while an empty
 one means a submit with no notes.
 
-The page opens as a floating panel over the Herdr window and the script waits for it, at `--size N` percent
+The page opens over the tab of this terminal and the script waits for it, at `--size N` percent of the tab
 (default 95) for documents, plans and anything long. Pass `--fit` instead for a short draft such as a commit
-message, a comment or a short PR body: the panel opens at a size estimated from the text.
+message, a comment or a short PR body: the page opens at a size estimated from the text.
 The width follows the draft's longest line within 50..100 columns, plain text and markdown alike, and the
-height follows the wrapped rows plus one spare, and any `--notes` cards. The panel limits each side to 96% of
-the Herdr window, and anything taller, a wide table or an opened note scrolls. `--pane left|right` is accepted
-for compatibility and currently ignored.
+height follows the wrapped rows plus one spare, and any `--notes` cards. The page is never larger than
+the tab, and anything taller, a wide table or an opened note scrolls.
 
 `WEBREV_STYLE=terminal` in the environment switches the page to a flat terminal-like look: body text at one
 size, square chrome, a status bar at the bottom. Unset keeps the default look; any other value is an error.
@@ -60,8 +59,8 @@ output names a page id, run this the way the review was run:
 ```
 
 It waits on the same page, writes the same backup file and has the same exit codes; a page answered meanwhile
-returns at once. If the backup is missing or still pending after exit 0, take the answer from the task's output. Do not relaunch `review` for a page that is still open, since `herdr-html` opens a separate panel for each page
-the slot. `result <page-id>` reads the outcome without waiting, and exits 1 while the page is open. When `wait` or
+returns at once. If the backup is missing or still pending after exit 0, take the answer from the task's output. Do not relaunch `review` for a page that is still open, since a tab has room for one
+page: a second one is refused with `this tab has an overlay already`. `result <page-id>` reads the outcome without waiting, and exits 1 while the page is open. When `wait` or
 `result` says there is no such page, the helper lost the outcome: open the review again if the file
 still needs it.
 
@@ -108,7 +107,7 @@ is shown as source text.
 "${CLAUDE_SKILL_DIR}/scripts/webrev.py" review page.html --render --output <that dir>/result [--notes NOTES]
 ```
 
-Launch, backup, exit codes, `--pane`, `--size`, `--title` and `--notes` work as in any review; `--fit` is refused.
+Launch, backup, exit codes, `--size`, `--title` and `--notes` work as in any review; `--fit` is refused.
 The page shows in a sandboxed frame as a static preview: its scripts do not run and no connection is made for it,
 so remote images, fonts, stylesheets and frames are missing, and a page built by script shows only its static
 markup. Inline CSS and `data:` images and fonts render. Text cannot be selected, hover effects do not show,

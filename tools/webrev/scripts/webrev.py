@@ -2,7 +2,7 @@
 """Review a markdown, text or HTML file in a herdr-app HTML overlay and print the annotations.
 
 Usage:
-    webrev.py review FILE [--pane left|right] [--output PATH] [--title T] [--size N | --fit] [--notes NOTES] [--render]
+    webrev.py review FILE [--output PATH] [--title T] [--size N | --fit] [--notes NOTES] [--render]
                                                                 open the page, wait, print annotations;
                                                                 with --notes the agent's notes are pinned to the
                                                                 document and the result is a JSON object;
@@ -25,6 +25,7 @@ import argparse
 import base64
 import contextlib
 import fcntl
+import hashlib
 import html
 import json
 import math
@@ -79,7 +80,7 @@ MARK_STILL_SECONDS = 30.0
 # one record per page being waited on, so `wait` and the resume hook can pick up a page whose waiter was killed
 STATE_DIR = Path.home() / "Library" / "Application Support" / "herdr-webrev"
 RECORD_MAX_AGE_SECONDS = 14 * 86400
-# agterm's error for a page it has no outcome for, as after its restart
+# herdr-html's error for a page it has no outcome for, as after a restart
 UNKNOWN_PAGE = "no such page"
 WAITING_ELSEWHERE = 3
 # pauses before each try at queueing a message for a Codex thread
@@ -152,7 +153,6 @@ class RenderPageData:
 
 @dataclass
 class ReviewOptions:
-    pane: str | None = None
     output: Path | None = None
     title: str = ""
     size: int = 95
@@ -591,12 +591,19 @@ def note_pictures(notes: list[AgentNote], base: Path) -> dict[str, str]:
     return {ref: link for ref in refs if (link := picture_data(ref, base) or picture_data(unquote(ref), base))}
 
 
+def review_key(file: Path, source: str, notes: Path | None) -> str:
+    """Return what the page saves its notes under: the same review opened again, as after a restart of the app,
+    finds them, and a changed document starts clean, since its lines moved."""
+    parts = [str(file.resolve()), source, notes.read_text(encoding="utf-8") if notes else ""]
+    return hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:32]
+
+
 def render(file: Path, out: Path, title: str = "", notes: Path | None = None) -> None:
     """Write the review page for file to out."""
     source = file.read_text(encoding="utf-8")
     agent_notes = load_notes(notes, source) if notes else []
     kind = doc_kind(file)
-    data = PageData(display_path(file), kind, source, uuid.uuid4().hex, sidebar_shift(), title, page_style(),
+    data = PageData(display_path(file), kind, source, review_key(file, source, notes), sidebar_shift(), title, page_style(),
                     agent_notes, note_pictures(agent_notes, file.parent))
     out.write_text(build_page(data), encoding="utf-8")
 
@@ -607,7 +614,7 @@ def render_html(file: Path, out: Path, title: str = "", notes: Path | None = Non
         raise ValueError(f"--render takes an .html or .htm file, not {file.name}")
     source = file.read_text(encoding="utf-8")
     agent_notes = load_notes(notes, source) if notes else []
-    nonce = uuid.uuid4().hex
+    nonce = review_key(file, source, notes)
     stamped, anchors = HtmlAnchors(source, nonce).stamp()
     data = RenderPageData(display_path(file), stamped, anchors, nonce, sidebar_shift(), title,
                           page_style(), agent_notes, note_pictures(agent_notes, file.parent))
@@ -645,8 +652,8 @@ def fit_cards(cards: list[dict], columns: int) -> int:
 
 
 def fit_size(source: str, cards: list[dict] | None = None) -> tuple[int, int]:
-    """Return the overlay (width, height) in points for a short draft and its agent cards; agterm clamps each to
-    80% of the session."""
+    """Return the overlay (width, height) in points for a short draft and its agent cards; Herdr clamps each to
+    the tab."""
     cols = fit_columns(source)
     width = math.ceil(FIT_BASE_WIDTH + FIT_COLUMN_WIDTH * cols)
     height = FIT_BASE_HEIGHT + FIT_ROW_HEIGHT * fit_rows(source, cols) + fit_cards(cards or [], cols)
@@ -654,7 +661,7 @@ def fit_size(source: str, cards: list[dict] | None = None) -> tuple[int, int]:
 
 
 def herdr_html_bin() -> str:
-    """Find the helper that opens the HTML panel over the Herdr window."""
+    """Find the helper that shows the page over the tab of this terminal."""
     if env := os.environ.get("HERDR_HTML"):
         return env
     local = Path(__file__).resolve().parents[2] / "html-overlay" / "herdr-html"
@@ -737,14 +744,12 @@ def review(file: Path, opts: ReviewOptions) -> int:
         render_html(file, page_file, opts.title, opts.notes)
     else:
         render(file, page_file, opts.title, opts.notes)
-    cmd = ["open", "--html", str(page_file), "--chromeless", "--js"]
-    points = bool(opts.fit and not opts.pane)
-    if opts.pane:
-        cmd += ["--pane", opts.pane]
-    elif points:
+    # the page is a new file each time; its saved notes belong to the reviewed one
+    cmd = ["open", "--html", str(page_file), "--js", "--store", f"webrev:{file.resolve()}"]
+    if opts.fit:
         cards = json.loads(opts.notes.read_text(encoding="utf-8")) if opts.notes else []
         width, height = fit_size(file.read_text(encoding="utf-8"), cards)
-        cmd += ["--size-percent", "95", "--width", str(width), "--height", str(height)]
+        cmd += ["--width", str(width), "--height", str(height)]
     else:
         cmd += ["--size-percent", str(opts.size)]
     res = herdr_html(*cmd)
@@ -989,7 +994,6 @@ def main() -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
     p_review = sub.add_parser("review", help="open the page and wait for annotations")
     p_review.add_argument("file", type=Path)
-    p_review.add_argument("--pane", choices=["left", "right"])
     p_review.add_argument("--output", type=output_file, help="file to save the outcome to, besides printing it")
     p_review.add_argument("--title", default="", help="header title instead of the file name, for generated content")
     p_review.add_argument("--size", type=size_percent, help="overlay size in percent, 1..100 (default 95)")
@@ -1012,8 +1016,8 @@ def main() -> int:
     p_render.add_argument("--notes", type=Path)
     p_render.add_argument("--render", action="store_true")
     args = parser.parse_args()
-    if args.cmd == "review" and args.fit and (args.size is not None or args.pane):
-        print("webrev: --fit sizes the overlay itself and cannot be combined with --size or --pane", file=sys.stderr)
+    if args.cmd == "review" and args.fit and args.size is not None:
+        print("webrev: --fit sizes the overlay itself and cannot be combined with --size", file=sys.stderr)
         return 1
     if args.cmd == "review" and args.fit and args.render:
         print("webrev: --fit sizes a short text draft and cannot be combined with --render", file=sys.stderr)
@@ -1021,7 +1025,7 @@ def main() -> int:
     try:
         if args.cmd == "review":
             size = 95 if args.size is None else args.size
-            return review(args.file, ReviewOptions(args.pane, args.output, args.title, size, args.fit, args.notes, args.render))
+            return review(args.file, ReviewOptions(args.output, args.title, size, args.fit, args.notes, args.render))
         if args.cmd == "result":
             return result(args.page_id)
         if args.cmd == "wait":

@@ -489,7 +489,7 @@ html, body { overflow: hidden; }
     while (el && !rangeOf.has(el)) el = dom.parentElement(el);
     return el && !PAGE_ROOTS.has(dom.tagName(el)) ? el : null;
   };
-  // the href comes from the reviewed page and this page holds the agterm bridge, so only an absolute
+  // the href comes from the reviewed page and this page can answer the agent, so only an absolute
   // http(s) address leaves it; a relative one has nothing to resolve against, as the page loads from text
   const linkAt = (ev) => {
     if (!doc) return null;
@@ -506,13 +506,8 @@ html, body { overflow: hidden; }
       return null;
     }
   };
-  // a synthetic click reaches agterm as a link activation, so it asks before handing the link to the browser
-  const openLink = (url) => {
-    const a = document.createElement('a');
-    a.href = url;
-    a.target = '_blank';
-    a.click();
-  };
+  // herdr-html hands the link to the browser; this page stays
+  const openLink = (url) => post('link', url).catch(showError);
   cap.addEventListener('mousemove', (ev) => {
     const el = hitAt(ev);
     if (el === hover) return;

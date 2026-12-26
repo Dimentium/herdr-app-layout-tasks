@@ -1,104 +1,96 @@
 #!/usr/bin/env python3
-"""Open a local HTML file in a floating WKWebView panel over the Herdr window (macOS).
+"""Show a local HTML file over the tab of the terminal that asks, and take its answer (macOS).
 
-A small stand-in for agterm's HTML overlay: the page gets `window.agterm.request(cmd, {target, args})`
-with `session.overlay.submit` and `session.overlay.close` (plus `session.overlay.resize`), and the
-outcome is kept in a small state directory so a script can wait for it.
+The page is served on 127.0.0.1 and shown by the mod web-page in an overlay of Herdr. It answers with
+plain requests, relative to its own address:
+
+    fetch('submit', {method: 'POST', body: JSON.stringify(value)})   the answer; the page closes
+    fetch('cancel', {method: 'POST'})                                no answer; the page closes
 
 Usage:
-  herdr-html open --html FILE [--js] [--width N] [--height N] [--size-percent N]
-                  [--title T] [--id ID] [--result PATH]
+  herdr-html open --html FILE [--js] [--size-percent N] [--width PX] [--height PX] [--close-keys]
+                  [--follow] [--cwd DIR] [--target TERMINAL] [--store KEY] [--result PATH]
   herdr-html state ID          print {"outcome": "pending"|"submitted"|"dismissed"|"error", ...}
   herdr-html close ID          dismiss an open page
-  herdr-html wait ID           poll state until an outcome arrives, then print it
+  herdr-html wait ID           wait for the outcome, then print it
+
+Needs a Herdr with overlays over a tab (overlay.open) and "native_views": true in its settings.json.
+HERDR_APP_BIN names another herdr-app, HERDR_APP_HOME another app folder.
 """
 
 from __future__ import annotations
 
 import argparse
 import hashlib
+import http.server
 import json
+import mimetypes
 import os
-import signal
+import re
+import secrets
 import subprocess
 import sys
 import tempfile
 import time
 import uuid
 from pathlib import Path
+from urllib.parse import unquote
 
-HERE = Path(__file__).resolve().parent
-SWIFT_SOURCE = HERE / "HtmlOverlay.swift"
 STATE_ROOT = Path(tempfile.gettempdir()) / "herdr-html"
-POLL_SECONDS = 0.05
+MOD = "web-page"
+# how often the server looks whether its overlay is still open
+LOOK_SECONDS = 1.0
+# looks in a row without an answer from Herdr before the page counts as gone
+LOST_LOOKS = 5
+# looks with its tab on screen before a page that was never asked for counts as broken
+LOAD_LOOKS = 10
+MAX_ANSWER = 32 * 1024 * 1024
+FINAL = ("submitted", "dismissed", "error")
 
 
-def state_dir(page_id: str) -> Path:
-    return STATE_ROOT / page_id
+class HerdrError(Exception):
+    pass
 
 
-def result_path(page_id: str) -> Path:
-    pointer = state_dir(page_id) / "result-path"
-    if pointer.exists():
-        try:
-            return Path(pointer.read_text(encoding="utf-8").strip())
-        except OSError:
-            pass
-    return state_dir(page_id) / "result.json"
+def herdr(*args: str) -> dict:
+    """Run a herdr-app command and return its JSON answer."""
+    try:
+        res = subprocess.run([os.environ.get("HERDR_APP_BIN") or "herdr-app", *args],
+                             capture_output=True, text=True, check=False, timeout=15)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise HerdrError(str(e)) from e
+    try:
+        data = json.loads(res.stdout or res.stderr)
+    except ValueError:
+        data = None
+    if isinstance(data, dict) and data.get("error"):
+        raise HerdrError(str(data["error"]))
+    if res.returncode != 0 or not isinstance(data, dict):
+        raise HerdrError((res.stderr or res.stdout).strip() or "herdr-app gave no answer")
+    return data
 
 
-def pid_path(page_id: str) -> Path:
-    return state_dir(page_id) / "pid"
+def tabs() -> list[tuple[str, dict]]:
+    """Return (space id, tab) for every tab."""
+    return [(space["id"], tab) for space in herdr("ls")["spaces"] for tab in space["tabs"]]
 
 
-def ready_path(page_id: str) -> Path:
-    return state_dir(page_id) / "ready"
-
-
-def log_path(page_id: str) -> Path:
-    return state_dir(page_id) / "helper.log"
+def tab_of(terminal: str) -> tuple[str, str]:
+    """Return the space and the tab that show a terminal, or the agent that started it."""
+    for space, tab in tabs():
+        for shown in tab["terminals"]:
+            if terminal == shown["terminal"] or terminal in shown.get("sub_agents", []):
+                return space, tab["id"]
+    raise HerdrError(f"no tab shows the terminal {terminal}; pass --target with one that has a tab")
 
 
 def atomic_write(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + f".tmp-{os.getpid()}")
+    tmp = path.with_name(f"{path.name}.tmp-{os.getpid()}")
     tmp.write_text(text, encoding="utf-8")
     os.replace(tmp, path)
 
 
-def find_swiftc() -> str:
-    for candidate in ("/usr/bin/swiftc", "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc"):
-        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
-            return candidate
-    found = subprocess.run(["xcrun", "--find", "swiftc"], capture_output=True, text=True, check=False)
-    if found.returncode == 0 and found.stdout.strip():
-        return found.stdout.strip()
-    raise RuntimeError("swiftc is required (install Xcode Command Line Tools)")
-
-
-def helper_binary() -> Path:
-    if not SWIFT_SOURCE.is_file():
-        raise RuntimeError(f"the Swift source is missing: {SWIFT_SOURCE}")
-    digest = hashlib.sha256(SWIFT_SOURCE.read_bytes()).hexdigest()[:16]
-    cache = Path.home() / "Library" / "Caches" / "herdr-html" / digest
-    cache.mkdir(parents=True, exist_ok=True)
-    binary = cache / "HtmlOverlay"
-    if binary.is_file() and os.access(binary, os.X_OK):
-        return binary
-    tmp = cache / f"HtmlOverlay.build-{os.getpid()}"
-    swiftc = find_swiftc()
-    res = subprocess.run(
-        [swiftc, "-O", "-swift-version", "5", "-framework", "AppKit", "-framework", "WebKit",
-         "-o", str(tmp), str(SWIFT_SOURCE)],
-        capture_output=True, text=True, check=False,
-    )
-    if res.returncode != 0:
-        tmp.unlink(missing_ok=True)
-        detail = (res.stderr or res.stdout).strip()
-        raise RuntimeError(f"could not build HtmlOverlay.swift:\n{detail}")
-    os.chmod(tmp, 0o755)
-    os.replace(tmp, binary)
-    return binary
+# ---- the look of a page ----------------------------------------------------
 
 
 def herdr_home() -> Path:
@@ -110,199 +102,341 @@ def is_dark() -> bool:
     return res.stdout.strip().lower() == "dark"
 
 
-def theme_css() -> tuple[str, str]:
-    """Return (css, background). Uses the active Herdr theme when it can be read."""
+def theme_css() -> str:
+    """Return the colors of the Herdr theme as the variables that agterm's pages use, when they can be read."""
     dark = is_dark()
-    fallback_bg = "#1e1e2e" if dark else "#eff1f5"
-    fallback_fg = "#cdd6f4" if dark else "#4c4f69"
+    background, foreground = ("#1e1e2e", "#cdd6f4") if dark else ("#eff1f5", "#4c4f69")
     palette = [
         "#45475a", "#f38ba8", "#a6e3a1", "#f9e2af", "#89b4fa", "#f5c2e7", "#94e2d5", "#bac2de",
         "#585b70", "#f38ba8", "#a6e3a1", "#f9e2af", "#89b4fa", "#f5c2e7", "#94e2d5", "#a6adc8",
     ]
-    background, foreground = fallback_bg, fallback_fg
     try:
-        settings = json.loads((herdr_home() / "settings.json").read_text(encoding="utf-8"))
-        theme = settings.get("theme")
-        if isinstance(theme, dict):
-            name = theme.get("dark" if dark else "light")
-        elif isinstance(theme, str):
-            name = theme
-        else:
-            name = None
+        theme = json.loads((herdr_home() / "settings.json").read_text(encoding="utf-8")).get("theme")
+        name = theme.get("dark" if dark else "light") if isinstance(theme, dict) else theme
         if name:
-            theme_file = herdr_home() / "themes" / f"{name}.json"
-            if theme_file.is_file():
-                cfg = json.loads(theme_file.read_text(encoding="utf-8"))
-                background = cfg.get("background") or background
-                foreground = cfg.get("foreground") or foreground
-                if isinstance(cfg.get("ansi"), list) and len(cfg["ansi"]) == 16:
-                    palette = cfg["ansi"]
-    except (OSError, ValueError):
+            colors = json.loads((herdr_home() / "themes" / f"{name}.json").read_text(encoding="utf-8"))
+            background = colors.get("background") or background
+            foreground = colors.get("foreground") or foreground
+            if isinstance(colors.get("ansi"), list) and len(colors["ansi"]) == 16:
+                palette = colors["ansi"]
+    except (OSError, ValueError, AttributeError):
         pass
     slots = " ".join(f"--agterm-color-{i}: {c};" for i, c in enumerate(palette))
-    css = (
-        ":where(html) { "
-        f"color-scheme: {'dark' if dark else 'light'}; color: {foreground}; "
-        f"--agterm-background: {background}; --agterm-foreground: {foreground}; {slots} "
-        "}"
-    )
-    return css, background
+    return (f":where(html) {{ color-scheme: {'dark' if dark else 'light'}; "
+            f"background: var(--agterm-background); color: var(--agterm-foreground); "
+            f"--agterm-background: {background}; --agterm-foreground: {foreground}; {slots} }}")
+
+
+# A clicked web link opens in the browser: the page itself must stay where it is.
+LINK_SCRIPT = """
+addEventListener('click', (event) => {
+  const link = event.isTrusted && event.target.closest?.('a[href]');
+  if (!link || !/^https?:$/.test(link.protocol) || link.origin === location.origin) return;
+  event.preventDefault();
+  fetch('link', {method: 'POST', body: link.href});
+});
+"""
+
+
+def dress(html: str, nonce: str) -> str:
+    """Put the theme and the link handling first in the head, where any style of the page wins."""
+    extra = f'<style>{theme_css()}</style><script nonce="{nonce}">{LINK_SCRIPT}</script>'
+    for start in (r"<head\b[^>]*>", r"<html\b[^>]*>", r"<!doctype\b[^>]*>"):
+        if found := re.search(start, html, re.IGNORECASE):
+            return html[:found.end()] + extra + html[found.end():]
+    return extra + html
+
+
+# ---- the server of one page ------------------------------------------------
+
+
+class Page(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, port: int, spec: dict):
+        super().__init__(("127.0.0.1", port), Handler)
+        self.html = Path(spec["html"])
+        self.cwd = Path(spec["cwd"]) if spec["cwd"] else None
+        self.js = spec["js"]
+        self.prefix = f"/{secrets.token_urlsafe(18)}/"
+        self.origin = f"http://127.0.0.1:{self.server_port}"
+        self.loaded = False
+        self.outcome: dict | None = None
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    server: Page
+
+    def log_message(self, *_: object) -> None:
+        pass
+
+    def reply(self, status: int, body: bytes = b"", kind: str = "text/plain; charset=utf-8", **headers: str) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        for name, value in headers.items():
+            self.send_header(name.replace("_", "-"), value)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def inside(self) -> str | None:
+        """Return the path below the secret prefix; None for any other request."""
+        if self.headers.get("Host") != f"127.0.0.1:{self.server.server_port}" or not self.path.startswith(self.server.prefix):
+            return None
+        return unquote(self.path[len(self.server.prefix):].partition("?")[0])
+
+    def do_GET(self) -> None:
+        name = self.inside()
+        if name is None:
+            return self.reply(404)
+        if name:
+            return self.file(name)
+        try:
+            html = self.server.html.read_text(encoding="utf-8", errors="replace")
+        except OSError as e:
+            return self.reply(500, str(e).encode())
+        nonce = secrets.token_urlsafe(12)
+        policy = {} if self.server.js else {"Content_Security_Policy": f"script-src 'nonce-{nonce}'"}
+        self.reply(200, dress(html, nonce).encode(), "text/html; charset=utf-8", **policy)
+        self.server.loaded = True
+
+    def file(self, name: str) -> None:
+        """A file beside the page, only from the folder of --cwd."""
+        root = self.server.cwd
+        path = (root / name).resolve() if root else None
+        if not path or not path.is_relative_to(root) or not path.is_file():
+            return self.reply(404)
+        self.reply(200, path.read_bytes(), mimetypes.guess_type(path.name)[0] or "application/octet-stream")
+
+    def do_POST(self) -> None:
+        name = self.inside()
+        length = int(self.headers.get("Content-Length") or 0)
+        if name not in ("submit", "cancel", "link") or self.headers.get("Origin") != self.server.origin:
+            return self.reply(404)
+        if length > MAX_ANSWER:
+            return self.reply(413)
+        body = self.rfile.read(length).decode("utf-8", errors="replace")
+        if name == "link":
+            if re.match(r"https?://", body):
+                subprocess.run(["/usr/bin/open", body], check=False)
+        elif self.server.outcome is None:
+            if name == "submit":
+                try:
+                    value = json.loads(body) if body else ""
+                except ValueError:
+                    value = body
+                self.server.outcome = {"outcome": "submitted", "value": value}
+            else:
+                self.server.outcome = {"outcome": "dismissed", "value": ""}
+        self.reply(204)
+
+
+def bind(spec: dict) -> Page:
+    """Serve on the port that belongs to the key of the page: what a page saves in its local storage
+    is kept per address, so the same document finds its saved notes again."""
+    digest = hashlib.sha256(spec["store"].encode()).digest()
+    try:
+        return Page(20000 + int.from_bytes(digest[:4], "big") % 20000, spec)
+    except OSError:
+        return Page(0, spec)  # taken, as by the same document in another tab
+
+
+def open_overlay(server: Page, spec: dict) -> str:
+    size = {k: spec[k] for k in ("width", "height") if spec[k]}
+    return herdr("do", "overlay.open", json.dumps({
+        "tab": spec["tab"], "mod": MOD, "props": {"url": server.origin + server.prefix},
+        "width": spec["size"], "height": spec["size"], **size, "closeKeys": spec["close_keys"],
+    }))["overlay"]
+
+
+def serve(folder: Path) -> int:
+    """Show the page and write its outcome; runs in a process of its own until the page closes."""
+    spec = json.loads((folder / "page.json").read_text(encoding="utf-8"))
+    result = Path(spec["result"])
+
+    def finish(outcome: dict) -> int:
+        # `close` may have written one already
+        if not result.exists():
+            atomic_write(result, json.dumps(outcome, ensure_ascii=False))
+        return 0
+
+    server = bind(spec)
+    server.timeout = 0.5
+    try:
+        overlay = open_overlay(server, spec)
+    except HerdrError as e:
+        return finish({"outcome": "error", "error": str(e)})
+    atomic_write(folder / "overlay", overlay)
+    looked = time.monotonic()
+    lost = unloaded = 0
+    outcome = None
+    while outcome is None:
+        server.handle_request()
+        now = time.monotonic()
+        if server.outcome:
+            outcome = server.outcome
+        elif now - looked >= LOOK_SECONDS:
+            looked = now
+            try:
+                lost = 0 if any(tab.get("overlay") == overlay for _, tab in tabs()) else LOST_LOOKS + 1
+                # Herdr loads a page when its tab is first shown
+                if not lost and not server.loaded and herdr("status").get("tab") == spec["tab"]:
+                    unloaded += 1
+            except HerdrError:
+                lost += 1
+            if lost > LOST_LOOKS:
+                outcome = server.outcome or {"outcome": "dismissed", "value": ""}
+            elif lost == LOST_LOOKS:
+                outcome = {"outcome": "error", "error": "no such page: Herdr is gone"}
+            elif unloaded == LOAD_LOOKS:
+                outcome = {"outcome": "error", "error": "the page did not load: is \"native_views\" on in settings.json?"}
+    finish(outcome)
+    time.sleep(0.2)  # the page gets the reply to its answer before it goes
+    try:
+        herdr("do", "overlay.close", json.dumps({"id": overlay}))
+    except HerdrError:
+        pass
+    return 0
+
+
+# ---- commands --------------------------------------------------------------
+
+
+def fail(message: str) -> int:
+    print(f"herdr-html: {message}", file=sys.stderr)
+    return 1
+
+
+def alive(folder: Path) -> bool:
+    try:
+        os.kill(int((folder / "pid").read_text(encoding="utf-8")), 0)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def read_state(page_id: str) -> dict:
+    folder = STATE_ROOT / page_id
+    try:
+        result = Path(json.loads((folder / "page.json").read_text(encoding="utf-8"))["result"])
+    except (OSError, ValueError, KeyError):
+        return {"outcome": "error", "error": f"no such page: {page_id}"}
+    running = alive(folder)  # asked first: the outcome is written before the process ends
+    try:
+        data = json.loads(result.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and data.get("outcome") in FINAL:
+            return data
+    except (OSError, ValueError):
+        pass
+    return {"outcome": "pending"} if running else {"outcome": "error", "error": "no such page: it closed without an outcome"}
 
 
 def cmd_open(args: argparse.Namespace) -> int:
     html = Path(args.html).expanduser().resolve()
     if not html.is_file():
-        print(f"herdr-html: no such file: {html}", file=sys.stderr)
-        return 1
-    page_id = args.id or uuid.uuid4().hex
-    folder = state_dir(page_id)
-    folder.mkdir(parents=True, exist_ok=True)
-    res_path = Path(args.result).expanduser().resolve() if args.result else state_dir(page_id) / "result.json"
-    res_path.parent.mkdir(parents=True, exist_ok=True)
-    res_path.unlink(missing_ok=True)
-    atomic_write(folder / "result-path", str(res_path))
-    ready = ready_path(page_id)
-    ready.unlink(missing_ok=True)
-    pid_file = pid_path(page_id)
-    pid_file.unlink(missing_ok=True)
-    css, background = theme_css()
-    css_file = folder / "theme.css"
-    atomic_write(css_file, css)
+        return fail(f"no such file: {html}")
+    cwd = Path(args.cwd).expanduser().resolve() if args.cwd else None
+    if cwd in (Path("/"), Path.home()):
+        return fail("--cwd must not be / or the home folder")
+    terminal = args.target or os.environ.get("HC_TERMINAL_ID", "")
     try:
-        binary = helper_binary()
-    except RuntimeError as exc:
-        print(f"herdr-html: {exc}", file=sys.stderr)
-        return 1
-    command = [
-        str(binary),
-        "--html", str(html),
-        "--size-percent", str(args.size_percent),
-        "--result", str(res_path),
-        "--ready", str(ready),
-        "--pid", str(pid_file),
-        "--theme-css", str(css_file),
-        "--background", background,
-        "--host", args.host,
-    ]
-    if args.js:
-        command.append("--js")
-    if args.width is not None:
-        command += ["--width", str(args.width)]
-    if args.height is not None:
-        command += ["--height", str(args.height)]
-    if args.title:
-        command += ["--title", args.title]
-    log = log_path(page_id).open("a", encoding="utf-8")
-    proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
-    log.close()
-    deadline = time.time() + (10 if args.wait_ready else 2)
-    while time.time() < deadline:
-        if ready.exists():
-            text = ready.read_text(encoding="utf-8", errors="replace").strip()
-            if text == "ok":
-                print(json.dumps({"id": page_id, "result": str(res_path)}))
-                return 0
-            print(f"herdr-html: {text or 'page failed to load'}", file=sys.stderr)
-            return 1
-        if proc.poll() is not None:
-            detail = log_path(page_id).read_text(encoding="utf-8", errors="replace").strip()
-            print(f"herdr-html: overlay exited before loading the page{': ' + detail if detail else ''}", file=sys.stderr)
-            return 1
-        time.sleep(POLL_SECONDS)
-    # The process exists but is slow; leave it running and report the page as open.
-    stdout = json.dumps({"id": page_id, "result": str(res_path)})
-    print(stdout)
+        if not terminal:
+            raise HerdrError("not in a terminal of Herdr: pass --target")
+        space, tab = tab_of(terminal)
+    except HerdrError as e:
+        return fail(str(e))
+    page_id = uuid.uuid4().hex
+    folder = STATE_ROOT / page_id
+    folder.mkdir(parents=True, mode=0o700)
+    result = Path(args.result).expanduser().resolve() if args.result else folder / "result.json"
+    result.unlink(missing_ok=True)
+    atomic_write(folder / "page.json", json.dumps({
+        "html": str(html), "cwd": str(cwd) if cwd else "", "js": args.js, "tab": tab, "result": str(result),
+        "size": args.size_percent / 100, "width": args.width, "height": args.height,
+        "close_keys": args.close_keys, "store": args.store or str(html),
+    }))
+    with (folder / "log").open("w", encoding="utf-8") as log:
+        server = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "serve", str(folder)],
+                                  stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+    atomic_write(folder / "pid", str(server.pid))
+    while not (folder / "overlay").exists():
+        if server.poll() is not None:
+            state = read_state(page_id)
+            log = (folder / "log").read_text(encoding="utf-8", errors="replace").strip()
+            if state["outcome"] != "error":
+                break  # answered or closed at once
+            return fail(log or state["error"])
+        time.sleep(0.05)
+    if args.follow:
+        try:
+            herdr("do", "space.select", json.dumps({"id": space}))
+            herdr("do", "tab.select", json.dumps({"id": tab}))
+        except HerdrError as e:
+            print(f"herdr-html: the page is open, but its tab was not shown: {e}", file=sys.stderr)
+    # it loads when its tab is on screen; a page that can't is an error of `wait`
+    print(json.dumps({"id": page_id, "result": str(result)}))
     return 0
 
 
-def read_state(page_id: str) -> dict:
-    path = result_path(page_id)
-    if path.exists():
+def cmd_close(page_id: str) -> int:
+    folder = STATE_ROOT / page_id
+    state = read_state(page_id)
+    if state["outcome"] == "pending":
+        state = {"outcome": "dismissed", "value": ""}
+        result = Path(json.loads((folder / "page.json").read_text(encoding="utf-8"))["result"])
+        atomic_write(result, json.dumps(state))
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(data, dict) and data.get("outcome") in ("submitted", "dismissed"):
-                return data
-        except (OSError, ValueError):
-            pass
-    pid_file = pid_path(page_id)
-    if pid_file.exists():
-        try:
-            pid = int(pid_file.read_text(encoding="utf-8").strip())
-            os.kill(pid, 0)
-            return {"outcome": "pending"}
-        except (OSError, ValueError):
-            pass
-    if not state_dir(page_id).exists():
-        return {"outcome": "error", "error": f"no such page: {page_id}"}
-    return {"outcome": "error", "error": "the page closed without an outcome"}
-
-
-def cmd_state(args: argparse.Namespace) -> int:
-    print(json.dumps(read_state(args.page_id)))
+            # its server sees that the overlay is gone and ends
+            herdr("do", "overlay.close", json.dumps({"id": (folder / "overlay").read_text(encoding="utf-8")}))
+        except (HerdrError, OSError) as e:
+            return fail(str(e))
+    print(json.dumps(state, ensure_ascii=False))
     return 0
 
 
-def cmd_close(args: argparse.Namespace) -> int:
-    page_id = args.page_id
-    path = result_path(page_id)
-    if not path.exists():
-        atomic_write(path, json.dumps({"outcome": "dismissed", "value": ""}))
-    pid_file = pid_path(page_id)
-    if pid_file.exists():
-        try:
-            pid = int(pid_file.read_text(encoding="utf-8").strip())
-            os.kill(pid, signal.SIGTERM)
-        except (OSError, ValueError):
-            pass
-    print(json.dumps({"outcome": "dismissed", "value": ""}))
-    return 0
-
-
-def cmd_wait(args: argparse.Namespace) -> int:
-    while True:
-        data = read_state(args.page_id)
-        if data.get("outcome") != "pending":
-            print(json.dumps(data))
-            return 0 if data.get("outcome") in ("submitted", "dismissed") else 1
+def cmd_wait(page_id: str) -> int:
+    while (state := read_state(page_id))["outcome"] == "pending":
         time.sleep(0.25)
+    print(json.dumps(state, ensure_ascii=False))
+    return 1 if state["outcome"] == "error" else 0
+
+
+def percent(value: str) -> float:
+    number = float(value)
+    if not 1 <= number <= 100:
+        raise argparse.ArgumentTypeError("must be from 1 to 100")
+    return number
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="open a local HTML page over the Herdr window")
-    sub = parser.add_subparsers(dest="cmd", required=True)
-
-    p_open = sub.add_parser("open")
-    p_open.add_argument("--html", required=True)
-    p_open.add_argument("--js", action="store_true")
-    p_open.add_argument("--chromeless", action="store_true", help="accepted for agterm compatibility")
-    p_open.add_argument("--width", type=float)
-    p_open.add_argument("--height", type=float)
-    p_open.add_argument("--size-percent", type=float, default=95)
-    p_open.add_argument("--title", default="")
-    p_open.add_argument("--id", default="")
-    p_open.add_argument("--result", default="")
-    p_open.add_argument("--target", default="", help="accepted for agterm compatibility")
-    p_open.add_argument("--pane", default="", help="accepted for agterm compatibility")
-    p_open.add_argument("--host", default="Herdr")
-    p_open.add_argument("--wait-ready", action="store_true", default=True)
-
-    p_state = sub.add_parser("state")
-    p_state.add_argument("page_id")
-    p_close = sub.add_parser("close")
-    p_close.add_argument("page_id")
-    p_wait = sub.add_parser("wait")
-    p_wait.add_argument("page_id")
-
+    parser = argparse.ArgumentParser(description="show a local HTML page over a tab of Herdr")
+    sub = parser.add_subparsers(dest="cmd", required=True, metavar="{open,state,close,wait}")
+    p_open = sub.add_parser("open", help="show a page")
+    p_open.add_argument("--html", required=True, help="the file; keep it self-contained, or see --cwd")
+    p_open.add_argument("--js", action="store_true", help="let the page run its scripts; it needs them to answer")
+    p_open.add_argument("--size-percent", type=percent, default=95.0, help="size as a share of the tab (default 95)")
+    p_open.add_argument("--width", type=float, help="width in px, instead of the share")
+    p_open.add_argument("--height", type=float, help="height in px, instead of the share")
+    p_open.add_argument("--close-keys", action="store_true", help="let the keys that close a tab close the page")
+    p_open.add_argument("--follow", action="store_true", help="show the tab of the page")
+    p_open.add_argument("--cwd", default="", help="a folder whose files the page may load")
+    p_open.add_argument("--target", default="", help="a terminal in the tab (default: the one this runs in)")
+    p_open.add_argument("--store", default="", help="pages with the same key share local storage (default: the file)")
+    p_open.add_argument("--result", default="", help="also keep the outcome in this file")
+    for name in ("state", "close", "wait"):
+        sub.add_parser(name).add_argument("page_id")
+    sub.add_parser("serve").add_argument("folder", type=Path)
     args = parser.parse_args()
     if args.cmd == "open":
         return cmd_open(args)
+    if args.cmd == "serve":
+        return serve(args.folder)
     if args.cmd == "state":
-        return cmd_state(args)
-    if args.cmd == "close":
-        return cmd_close(args)
-    if args.cmd == "wait":
-        return cmd_wait(args)
-    return 2
+        print(json.dumps(read_state(args.page_id), ensure_ascii=False))
+        return 0
+    return cmd_close(args.page_id) if args.cmd == "close" else cmd_wait(args.page_id)
 
 
 if __name__ == "__main__":

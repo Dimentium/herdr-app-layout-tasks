@@ -13,6 +13,7 @@ The repository has these parts:
 |------|------------|
 | `layouts/tasks.json` | The layout: the column Tasks on the left, the terminal on the right. No tab bar |
 | `mods/tasks/` | The mod that draws the column, its menu and its name dialog |
+| `mods/web-page/` | The mod that shows a web page for `tools/html-overlay/herdr-html` |
 | `mods/status-block/` | The mod for the status block: a cat that taps while agents work, and usage bars |
 | `mods/status-block/usage/claude-usage.sh` | A usage script for a Claude account (macOS) |
 | `themes/catppuccin-mocha.json` | A dark theme |
@@ -44,7 +45,7 @@ cd herdr-app-layout-tasks
 `$HERDR_APP_HOME`):
 
 - `layouts/tasks.json`
-- `mods/tasks` and `mods/status-block`
+- `mods/tasks`, `mods/status-block` and `mods/web-page`
 - `themes/catppuccin-mocha.json`
 
 Other files in these folders stay as they are. If a file is in the way, the script renames it to
@@ -144,8 +145,8 @@ letter is the key alone. An upper case letter is the key with Shift. Moves keep 
 | `1` - `9` | Go to a space of the same group, at its first tab. The number is its place in the group |
 | `u`, `d` | Move the space up or down in its group |
 | `s` | Send the space to another group. The key of a group is `F1` - `F9`, the same as to go to it, and `n` is a new group. On the other pages of the menu `F1` - `F9` do nothing, except on the page of a hidden terminal |
-| `g` | lazygit over the terminal (only in a work tree) |
-| `y` | yazi over the terminal |
+| `g` | lazygit over the shown tab (only in a work tree). Each tab can have its own program; `ctrl-b` and the other tabs stay usable |
+| `y` | yazi over the shown tab |
 | `H` | Hide a terminal, after a question that names it (`enter`: yes, `esc`: no): it goes on without a space, and `h` brings it back. From the key `ctrl-b` it is the terminal with the focus, from a right-click one of that row. A space without a terminal closes |
 | `h` | The hidden terminals (only when there is one) |
 | `r` | Rename the group |
@@ -353,35 +354,38 @@ The frames of the cats `pixel-right` and `pixel-right-2x` come from the bitmaps 
 [zmk-dongle-display-view](https://github.com/mctechnology17/zmk-dongle-display-view), which is under the
 MIT license. The notice and the changes are in `NOTE.md` in each cat folder.
 
-## HTML overlays and webrev
+## HTML pages and webrev
 
-Herdr's mods draw GPUI, not HTML: `TextView.html` renders rich text without CSS or JavaScript, and
-a mod has no web view. For a real HTML page, `tools/html-overlay/` has a small macOS helper that
-opens a WKWebView panel over the Herdr window and exposes the part of agterm's page bridge that
-pages use:
+`tools/html-overlay/herdr-html` shows a local HTML file over one tab: the tab of the terminal it runs
+in, so an agent can ask something and get the answer back. The page covers that tab only; the column,
+the other tabs and the spaces stay usable, and the terminal under it keeps its size and runs on.
 
-- `window.agterm.request('session.overlay.submit', {args: {value}})` records the answer and closes
-  the panel;
-- `window.agterm.request('session.overlay.close', {})` dismisses it;
-- `window.agterm.request('session.overlay.resize', {args: {width, height, sizePercent}})` resizes it.
-
-The helper compiles itself once with `swiftc` into `~/Library/Caches/herdr-html`. It reads the
-theme from `settings.json` and `themes/` and follows the Herdr window. The panel stays visible when
-another application is in front and hides when the Herdr window is not on a screen. It needs macOS
-and the Xcode Command Line Tools. Close the panel with
-`herdr-html close <id>`, `⌘W`, or `Esc` when the page itself did not use `Esc`; a page can also call
-`session.overlay.close` (webrev's Cancel button does).
+This needs a herdr-app that is not released yet: overlays over a tab (`overlay.open`, also used for
+lazygit and yazi) and the web view of
+[herdr-app#1787](https://github.com/herdrdev/herdr-app/pull/1787), with `"native_views": true` in
+`settings.json`. macOS only.
 
 ```sh
-tools/html-overlay/herdr-html open --html page.html --js
+tools/html-overlay/herdr-html open --html page.html --js     # prints {"id", "result"}
+tools/html-overlay/herdr-html wait <page-id>                 # {"outcome": "submitted", "value": ...}
 tools/html-overlay/herdr-html state <page-id>
 tools/html-overlay/herdr-html close <page-id>
 ```
 
+- The page answers with requests relative to its own address:
+  `fetch('submit', {method: 'POST', body: JSON.stringify(value)})` or
+  `fetch('cancel', {method: 'POST'})`. Both close it.
+- Its scripts run only with `--js`. It loads files only from the folder of `--cwd`. A clicked web link
+  opens in the browser.
+- One page per tab; a second is refused. `--target TERMINAL` takes the tab of another terminal,
+  `--follow` shows the tab. A page over a hidden tab loads when the tab is shown.
+- `Esc` is for the page. The keys that close a tab do nothing over it, so a half-written answer is not
+  lost; `--close-keys` lets them close a page that only shows something.
+- The size is `--size-percent` of the tab (95 by default) or `--width` and `--height` in px.
+
 `tools/webrev/` is an adaptation of agterm's `annotate-document` cookbook (see `NOTICE.md`): it
-renders a markdown, text or HTML page in that panel and returns the annotations to the agent. It
-finds `herdr-html` next to it in the repository; to use another `herdr-html`, put it on `PATH` or
-set `HERDR_HTML`.
+shows a markdown, text or HTML file this way and returns the annotations to the agent. It finds
+`herdr-html` next to it in the repository; to use another one, put it on `PATH` or set `HERDR_HTML`.
 
 ```sh
 tools/webrev/scripts/webrev.py review docs/plan.md --output /tmp/webrev-result
@@ -392,5 +396,9 @@ tools/webrev/scripts/webrev.py wait <page-id>
 
 To give Claude Code the skill, copy `tools/webrev/` to `~/.claude/skills/webrev/` and make
 `herdr-html` reachable (for example `ln -s "$PWD/tools/html-overlay/herdr-html" ~/.local/bin/`).
-For Codex, copy it to `~/.codex/skills/webrev/` the same way. `webrev.py` no longer needs
-`AGTERM_SESSION_ID`; the panel is positioned from the Herdr window itself.
+For Codex, copy it to `~/.codex/skills/webrev/` the same way.
+
+Notes that were not sent are kept: the same document opened again shows them, also after a restart of
+Herdr. A changed document starts clean.
+
+Tests: `python3 tests/herdr_html_test.py` and `python3 tests/webrev_test.py`.

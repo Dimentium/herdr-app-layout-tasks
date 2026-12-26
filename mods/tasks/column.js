@@ -70,8 +70,18 @@ export class Column {
     });
   }
 
+  // Ends a program whose overlay went before it, as with its tab: nothing else shows its terminal.
+  endTools() {
+    const open = Object.fromEntries(spaces().flatMap((s) => s.tabs.map((t) => [t.id, t.overlay])));
+    for (const [tab, tool] of Object.entries(this.tools ?? {})) {
+      if (open[tab] === tool.id) tool.seen = true;
+      else if (tool.seen) { delete this.tools[tab]; hc(["kill", tool.address]).catch(() => {}); }
+    }
+  }
+
   // The groups against the spaces of the app. Called on every render; writes only on a change.
   sync() {
+    this.endTools();
     const sp = spaces();
     const now = Date.now();
     const stored = read(shared(KEY));
@@ -266,25 +276,25 @@ export class Column {
     });
   }
 
-  // A program for the place of a space (lazygit, yazi), in a window over the terminal. It runs in
+  // A program for the place of a space (lazygit, yazi), in an overlay over its shown tab. It runs in
   // a terminal of its own on the machine of the space (no label of a space, so it is not one; the label
-  // TOOL_LABEL keeps it out of the hidden terminals); when the program ends, the terminal and the window go. lazygit only where there is a work tree.
+  // TOOL_LABEL keeps it out of the hidden terminals); when the program ends, the terminal and the overlay go. lazygit only where there is a work tree.
   tool(program, id, cx) {
     const space = spaces().find((s) => s.id === id);
     const place = this.git[id];
     if (!space || !place?.cwd || !TOOLS.includes(program)) return;
     if (program === "lazygit" && !place.worktree) return;
+    const tab = space.tabs.find((t) => t.active);
+    if (!tab || tab.overlay) return; // one overlay per tab
     cx.spawn(async () => {
       try {
-        // One at a time: the one before can live on when its window was closed by a layout switch.
-        if (this.lazy) await hc(["kill", this.lazy]).catch(() => {});
         const on = space.machine ?? null;
         const r = await hc(["run", "--json", "--bg", "--no-parent", "--rm", "--label", `${TOOL_LABEL}=${program}`, "--cwd", place.cwd, ...(on ? ["--on", on] : []), "--", program]);
         const address = r.code === 0 ? JSON.parse(r.stdout).address : null;
         if (!address) throw new Error((r.stderr || r.stdout).trim().slice(0, 300) || "no terminal");
-        this.lazy = address;
-        openOverlay({ kind: "dialog", modal: true, width: 0.92, height: 0.9,
+        const id = openOverlay({ tab: tab.id, width: 0.95, height: 0.95,
           layout: { id: `tasks-${program}`, type: "block", content: { terminal: address } } });
+        (this.tools ??= {})[tab.id] = { id, address };
         // No pane.focus here: for a terminal of an overlay the command fails with a notification.
       } catch (e) {
         notify({ title: `${program} did not start`, body: String(e?.message ?? e), level: "error" });

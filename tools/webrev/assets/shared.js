@@ -42,6 +42,11 @@ const slash = data.title ? -1 : data.path.lastIndexOf('/');
 document.getElementById('path').innerHTML = '<span class="dir"></span><span class="base"></span>';
 document.querySelector('#path .dir').textContent = shownName.slice(0, slash + 1);
 document.querySelector('#path .base').textContent = shownName.slice(slash + 1);
+// the page answers herdr-html, which serves it, with plain requests relative to its own address
+const post = async (path, body) => {
+  const reply = await fetch(path, {method: 'POST', body});
+  if (!reply.ok) throw new Error('herdr-html did not take the answer: ' + reply.status);
+};
 const showError = (e) => { document.getElementById('error').textContent = String(e && e.message ? e.message : e); };
 const keyLines = (k) => label(...k.split('-').map(Number));
 
@@ -162,7 +167,7 @@ cardMd.renderer.rules.image = (tk, i, opts, env, self) =>
   '<a href="' + cardMd.utils.escapeHtml(tk[i].attrGet('src')) + '">'
   + cardMd.utils.escapeHtml(self.renderInlineAsText(tk[i].children, opts, env)) + '</a>';
 const pictures = new Map(Object.entries(data.pictures || {}).map(([ref, src]) => [cardMd.normalizeLink(ref), src]));
-// agterm opens only web links from a page, and an about: link would replace it, so no other link stays one
+// herdr-html opens only web links from a page, and an about: link would replace it, so no other link stays one
 const showMarkdown = (el, html) => {
   el.innerHTML = html;
   for (const a of el.querySelectorAll('a')) {
@@ -401,7 +406,7 @@ const submit = () => {
   const open = blocking();
   if (open.length) { refuseSubmit(open); return; }
   const value = agentNotes.length ? result() : output();
-  agterm.request('session.overlay.submit', {args: {value}}).then(clearSaved).catch(showError);
+  post('submit', JSON.stringify(value)).then(clearSaved).catch(showError);
 };
 // ⌘↵ also saves a note, so with saved notes or answers the chord needs a second press within 3s;
 // a click, q, or ⌘↵ with none saved, submits at once
@@ -471,7 +476,7 @@ const cancel = () => {
     return;
   }
   clearSaved();
-  agterm.request('session.overlay.close', {}).catch(showError);
+  post('cancel').catch(showError);
 };
 
 // one popup serves the heading list, the note list and the inbox; a source supplies {label, text, level, go} items,
