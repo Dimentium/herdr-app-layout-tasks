@@ -396,9 +396,12 @@ tools/webrev/scripts/webrev.py result <page-id>
 tools/webrev/scripts/webrev.py wait <page-id>
 ```
 
-To give Claude Code the skill, copy `tools/webrev/` to `~/.claude/skills/webrev/` and make
-`herdr-html` reachable (for example `ln -s "$PWD/tools/html-overlay/herdr-html" ~/.local/bin/`).
-For Codex, copy it to `~/.codex/skills/webrev/` the same way.
+To give the agents the skill, link it from the clone, so that it finds `herdr-html` beside it:
+
+```sh
+ln -s "$PWD/tools/webrev" ~/.agents/skills/webrev     # Pi and Codex
+ln -s "$PWD/tools/webrev" ~/.claude/skills/webrev     # Claude Code
+```
 
 Notes that were not sent are kept: the same document opened again shows them, also after a restart of
 Herdr. A changed document starts clean.
