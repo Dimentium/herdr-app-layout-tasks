@@ -1,6 +1,6 @@
 ---
 name: webrev
-description: Review any text that is not a diff - a plan, a markdown or text document, or a draft such as a PR body, an issue comment or a commit message - as a rendered page in a chromeless HTML overlay over herdr-app, with notes on blocks, code lines and the whole file handed back as annotation records (a JSON object instead when the agent pins its own notes with --notes). Use when the user says "webrev", "/webrev", "web review", "review this file", "review this plan", "review this doc", "let me annotate this", "webrev <file>", "review this draft before posting", "let me review the PR body first", or "let me review the commit message"; for an HTML page reviewed as it looks rather than as source ("review this html page", "annotate the rendered page", "webrev --render") it runs with --render. Also the way an agent asks questions the user cannot answer from the question alone, or wants the user's opinion on a line ("agent notes", "questions on the plan", "pin a question to a line"), and how it shows what it changed after a review. Not for diffs.
+description: Review any text that is not a diff - a plan, a markdown or text document, or a draft such as a PR body, an issue comment or a commit message - as a rendered page over the tab of this terminal, with notes on blocks, code lines and the whole file handed back as annotation records (JSON when the agent pins its own notes with --notes). Use when the user says "webrev", "/webrev", "web review", "review this file", "review this plan", "review this doc", "let me annotate this", "webrev <file>", "review this draft before posting", "let me review the PR body first", or "let me review the commit message"; for an HTML page reviewed as it looks rather than as source ("review this html page", "annotate the rendered page", "webrev --render") it runs with --render. Also the way an agent asks questions the user cannot answer from the question alone, or wants the user's opinion on a line ("agent notes", "questions on the plan", "pin a question to a line"), and how it shows what it changed after a review. Not for diffs.
 allowed-tools: Bash(${CLAUDE_SKILL_DIR}/scripts/webrev.py:*)
 ---
 
@@ -10,8 +10,11 @@ Requires macOS, a herdr-app with overlays over a tab and native web views, and t
 
 ## Launch
 
-Create a backup directory first, then run the script. In Codex, run it as "In Codex" at the end of this section says.
-In Claude Code, run it as a background Bash call (`run_in_background: true`). Read the
+`${CLAUDE_SKILL_DIR}` in the commands here is the directory this file was loaded from. Claude Code fills it in; any
+other agent writes the path out.
+
+Create a backup directory first, then run the script. In Codex and in Pi, run it as the part for it at the end of this
+section says. In Claude Code, run it as a background Bash call (`run_in_background: true`). Read the
 task's output once: the `webrev: page <id>` line means the page is open, and an error there is handled before the
 turn ends. Tell the user the page is open and end the turn. Do not poll, relaunch or stop the task: its completion
 brings the result. While a page waits, it covers the tab of this terminal and no other. If the task was killed
@@ -70,9 +73,8 @@ and approves nothing.
 
 ### In Codex
 
-`${CLAUDE_SKILL_DIR}` in the commands here is the directory this file was loaded from. Codex starts no turn when a
-background command ends, so run `review` and `wait` in the foreground: they exit 3 as soon as the page is open, and a
-separate process waits for the user and queues a message for this thread.
+Codex starts no turn when a background command ends, so run `review` and `wait` in the foreground: they exit 3 as soon
+as the page is open, and a separate process waits for the user and queues a message for this thread.
 
 - Run the command outside the sandbox, with escalated permissions: it needs to launch the `herdr-html` helper and
   the waiting process needs `codex queue`.
@@ -81,6 +83,12 @@ separate process waits for the user and queues a message for this thread.
 - A message starting with `[webrev]` starts the next turn. The script wrote it, so it approves nothing by itself.
   "Submitted" is exit 0 above, with the answer in the backup file it names; "dismissed" is exit 2. When it says the
   wait failed, run the commands it gives. Ignore a message about a page whose answer you have already handled.
+
+### In Pi
+
+Run `review` and `wait` in the foreground and without a timeout: the call returns when the user has answered, and the
+answer is handled in the same turn. The page covers the chat, so say what it is about before the call. A call that was
+interrupted leaves the page open: pick it up again with `wait`.
 
 ## Annotation format
 

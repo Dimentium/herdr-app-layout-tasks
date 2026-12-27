@@ -39,11 +39,11 @@ from urllib.parse import unquote
 STATE_ROOT = Path(tempfile.gettempdir()) / "herdr-html"
 MOD = "web-page"
 # how often the server looks whether its overlay is still open
-LOOK_SECONDS = 1.0
+LOOK_SECONDS = 2.0
 # looks in a row without an answer from Herdr before the page counts as gone
 LOST_LOOKS = 5
 # looks with its tab on screen before a page that was never asked for counts as broken
-LOAD_LOOKS = 10
+LOAD_LOOKS = 5
 MAX_ANSWER = 32 * 1024 * 1024
 FINAL = ("submitted", "dismissed", "error")
 
@@ -68,6 +68,14 @@ def herdr(*args: str) -> dict:
     if res.returncode != 0 or not isinstance(data, dict):
         raise HerdrError((res.stderr or res.stdout).strip() or "herdr-app gave no answer")
     return data
+
+
+def app_run() -> int:
+    """Tell one run of the app from the next: it makes its socket anew at each start."""
+    try:
+        return (herdr_home() / "herdr-app.sock").stat().st_ino
+    except OSError:
+        return 0
 
 
 def tabs() -> list[tuple[str, dict]]:
@@ -258,9 +266,9 @@ def serve(folder: Path) -> int:
     spec = json.loads((folder / "page.json").read_text(encoding="utf-8"))
     result = Path(spec["result"])
 
-    def finish(outcome: dict) -> int:
+    def finish(outcome: dict | None) -> int:
         # `close` may have written one already
-        if not result.exists():
+        if outcome and not result.exists():
             atomic_write(result, json.dumps(outcome, ensure_ascii=False))
         return 0
 
@@ -271,6 +279,7 @@ def serve(folder: Path) -> int:
     except HerdrError as e:
         return finish({"outcome": "error", "error": str(e)})
     atomic_write(folder / "overlay", overlay)
+    run = app_run()
     looked = time.monotonic()
     lost = unloaded = 0
     outcome = None
@@ -279,6 +288,8 @@ def serve(folder: Path) -> int:
         now = time.monotonic()
         if server.outcome:
             outcome = server.outcome
+        elif result.exists():
+            break  # `close` wrote it
         elif now - looked >= LOOK_SECONDS:
             looked = now
             try:
@@ -288,7 +299,10 @@ def serve(folder: Path) -> int:
                     unloaded += 1
             except HerdrError:
                 lost += 1
-            if lost > LOST_LOOKS:
+            if lost > LOST_LOOKS and app_run() != run:
+                # not the user: opened again, the page still has what was written in it
+                outcome = {"outcome": "error", "error": "no such page: Herdr was restarted"}
+            elif lost > LOST_LOOKS:
                 outcome = server.outcome or {"outcome": "dismissed", "value": ""}
             elif lost == LOST_LOOKS:
                 outcome = {"outcome": "error", "error": "no such page: Herdr is gone"}

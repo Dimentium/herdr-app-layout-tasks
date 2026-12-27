@@ -679,13 +679,14 @@ def herdr_html(*args: str) -> subprocess.CompletedProcess[str]:
 
 def read_outcome(page_id: str) -> tuple[str, str]:
     """Return (state, text): submitted with the annotations, dismissed, pending, or error with its message."""
-    res = herdr_html("state", page_id)
-    if res.returncode != 0:
-        return "error", (res.stderr or res.stdout).strip()
+    return parse_outcome(herdr_html("state", page_id))
+
+
+def parse_outcome(res: subprocess.CompletedProcess[str]) -> tuple[str, str]:
     try:
         data = json.loads(res.stdout)
     except json.JSONDecodeError as e:
-        return "error", f"could not read page state: {e}"
+        return "error", (res.stderr or res.stdout).strip() or f"could not read page state: {e}"
     outcome = data.get("outcome")
     if outcome == "pending":
         return "pending", ""
@@ -700,14 +701,11 @@ def read_outcome(page_id: str) -> tuple[str, str]:
 
 
 def wait_outcome(page_id: str) -> tuple[str, str]:
-    """Wait for the page to submit annotations or be dismissed."""
+    """Wait for the page to submit annotations or be dismissed. One helper waits all the time: a new process for
+    each look took a fifth of a core."""
     prev = signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     try:
-        while True:
-            state, text = read_outcome(page_id)
-            if state != "pending":
-                return state, text
-            time.sleep(0.25)
+        return parse_outcome(herdr_html("wait", page_id))
     finally:
         signal.signal(signal.SIGTERM, prev)
 

@@ -147,6 +147,29 @@ class HerdrHtml(unittest.TestCase):
         self.store.write_text("{}")
         self.assertEqual(self.outcome(page)["outcome"], "dismissed")
 
+    def test_a_restart_of_the_app_is_not_an_answer(self):
+        socket = self.dir / "herdr-app.sock"
+        socket.touch()
+        page = self.open()
+        self.request()
+        (self.dir / "new.sock").touch()
+        (self.dir / "new.sock").replace(socket)
+        self.store.write_text("{}")
+        outcome = self.outcome(page)
+        self.assertEqual(outcome["outcome"], "error")
+        self.assertIn("no such page", outcome["error"])
+
+    def test_waiting_is_cheap(self):
+        page = self.open()
+        self.request()
+        waiter = subprocess.Popen([sys.executable, str(TOOL), "wait", page], stdout=subprocess.DEVNULL, env=self.env)
+        time.sleep(6)
+        used = subprocess.run(["ps", "-o", "time=", "-p", str(waiter.pid)], capture_output=True, text=True).stdout.strip()
+        self.request("cancel", b"")
+        waiter.wait(timeout=10)
+        minutes, seconds = used.split(":")
+        self.assertLess(int(minutes) * 60 + float(seconds), 0.3, used)
+
     def test_page_that_never_loads(self):
         hidden, shown = self.open("--target", "t2"), self.open()
         failed = self.outcome(shown)
