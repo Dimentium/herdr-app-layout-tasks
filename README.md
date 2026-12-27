@@ -360,10 +360,10 @@ MIT license. The notice and the changes are in `NOTE.md` in each cat folder.
 in, so an agent can ask something and get the answer back. The page covers that tab only; the column,
 the other tabs and the spaces stay usable, and the terminal under it keeps its size and runs on.
 
-This needs a herdr-app that is not released yet: overlays over a tab (`overlay.open`, also used for
-lazygit and yazi) and the web view of
-[herdr-app#1787](https://github.com/herdrdev/herdr-app/pull/1787), with `"native_views": true` in
-`settings.json`. macOS only.
+This needs a herdr-app that is not released yet: overlays over a tab (`overlay.open`) and the web view
+of [herdr-app#1787](https://github.com/herdrdev/herdr-app/pull/1787), with `"native_views": true` in
+`settings.json`. macOS only. The rest of the layout works without it: in herdr-app 0.1.21, lazygit and
+yazi open in a dialog over the window, one at a time.
 
 ```sh
 tools/html-overlay/herdr-html open --html page.html --js     # prints {"id", "result"}

@@ -279,6 +279,8 @@ export class Column {
   // A program for the place of a space (lazygit, yazi), in an overlay over its shown tab. It runs in
   // a terminal of its own on the machine of the space (no label of a space, so it is not one; the label
   // TOOL_LABEL keeps it out of the hidden terminals); when the program ends, the terminal and the overlay go. lazygit only where there is a work tree.
+  // herdr-app 0.1.21 has no overlay for one tab: its tabs do not have the field `overlay`. There the
+  // program is in a dialog over the window, one at a time.
   tool(program, id, cx) {
     const space = spaces().find((s) => s.id === id);
     const place = this.git[id];
@@ -286,15 +288,23 @@ export class Column {
     if (program === "lazygit" && !place.worktree) return;
     const tab = space.tabs.find((t) => t.active);
     if (!tab || tab.overlay) return; // one overlay per tab
+    const perTab = "overlay" in tab;
     cx.spawn(async () => {
       try {
+        // The one before can live on when its dialog was closed by a layout switch.
+        if (!perTab && this.lazy) await hc(["kill", this.lazy]).catch(() => {});
         const on = space.machine ?? null;
         const r = await hc(["run", "--json", "--bg", "--no-parent", "--rm", "--label", `${TOOL_LABEL}=${program}`, "--cwd", place.cwd, ...(on ? ["--on", on] : []), "--", program]);
         const address = r.code === 0 ? JSON.parse(r.stdout).address : null;
         if (!address) throw new Error((r.stderr || r.stdout).trim().slice(0, 300) || "no terminal");
-        const id = openOverlay({ tab: tab.id, width: 0.95, height: 0.95,
-          layout: { id: `tasks-${program}`, type: "block", content: { terminal: address } } });
-        (this.tools ??= {})[tab.id] = { id, address };
+        const layout = { id: `tasks-${program}`, type: "block", content: { terminal: address } };
+        if (perTab) {
+          const id = openOverlay({ tab: tab.id, width: 0.95, height: 0.95, layout });
+          (this.tools ??= {})[tab.id] = { id, address };
+        } else {
+          this.lazy = address;
+          openOverlay({ kind: "dialog", modal: true, width: 0.92, height: 0.9, layout });
+        }
         // No pane.focus here: for a terminal of an overlay the command fails with a notification.
       } catch (e) {
         notify({ title: `${program} did not start`, body: String(e?.message ?? e), level: "error" });
