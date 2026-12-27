@@ -19,6 +19,7 @@ The repository has these parts:
 | `themes/catppuccin-mocha.json` | A dark theme |
 | `keys.tasks.json` | The keys of the layout. You add them to your `keys.json` |
 | `install.sh` | Links the files above into the folder of herdr-app |
+| `Casks/herdr-own.rb` | A Homebrew cask for a build of herdr-app that can show web pages |
 
 The two mods are independent. You can use the column without the status block, and the status block
 in a layout of your own.
@@ -364,6 +365,18 @@ This needs a herdr-app that is not released yet: overlays over a tab (`overlay.o
 of [herdr-app#1787](https://github.com/herdrdev/herdr-app/pull/1787), with `"native_views": true` in
 `settings.json`. macOS only. The rest of the layout works without it: in herdr-app 0.1.21, lazygit and
 yazi open in a dialog over the window, one at a time.
+
+A build with both, from the branch `native-web` of [this fork](https://github.com/Dimentium/herdr-app),
+is in the cask `herdr-own` (Apple Silicon, signed and notarized):
+
+```sh
+brew tap dimentium/herdr https://github.com/Dimentium/herdr-app-layout-tasks
+brew install --cask dimentium/herdr/herdr-own     # later: brew upgrade --cask herdr-own
+```
+
+It goes to `~/Applications/Herdr Own.app`, next to the official app, and uses the same settings. Quit the
+official app before you open it, and open it again after an upgrade. It does not update itself. For a new
+release, change `version` and `sha256` in `Casks/herdr-own.rb`.
 
 ```sh
 tools/html-overlay/herdr-html open --html page.html --js     # prints {"id", "result"}
