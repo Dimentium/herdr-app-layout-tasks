@@ -97,7 +97,9 @@ def hc(*args: str, data: str | None = None) -> bytes:
     stdin = {"stdin": subprocess.DEVNULL} if data is None else {"input": data.encode()}
     try:
         res = subprocess.run(["hc", *args], capture_output=True, check=False, timeout=30, **stdin)
-    except (OSError, subprocess.TimeoutExpired) as e:
+    except subprocess.TimeoutExpired as e:
+        raise HerdrError(f"hc {args[0]}: no answer in 30 s") from e
+    except OSError as e:
         raise HerdrError(f"hc {args[0]}: {e}") from e
     if res.returncode != 0:
         message = (res.stderr or res.stdout).decode(errors="replace").strip() or f"exit {res.returncode}"
@@ -216,7 +218,7 @@ def dress(html: str, nonce: str) -> str:
 
 
 # In one step, so that nobody reads a part of an answer, and never over an outcome that is there.
-FAR_WRITE = '[ -e "$0" ] && exit 0; umask 077; cat > "$0.part" && mv "$0.part" "$0"'
+FAR_WRITE = '[ -e "$0" ] && exit 0; umask 077; cat > "$0.$$" && mv "$0.$$" "$0"'
 
 
 def deliver(spec: dict, outcome: dict) -> None:
@@ -462,6 +464,7 @@ def cmd_present(address: str, asked: str) -> int:
         return fail(f"{address} is not a terminal of another machine")
     try:
         far = json.loads(fetch(machine, f"{asked}/page.json"))
+        far.pop("asked", None)  # that is for the machine of the agent; here a server shows the page
         if hc("exec", "--on", machine, "--", "sh", "-c", '[ ! -e "$0" ] || echo yes', far["result"]).strip():
             return 0  # it has its outcome, and only the label is left
         html = fetch(machine, f"{asked}/page.html")

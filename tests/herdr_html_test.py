@@ -257,6 +257,14 @@ class HerdrHtml(unittest.TestCase):
         self.run_tool("present", "far/t5", folder)
         self.assertIn("no overlays over a tab", self.far_state(page)["error"])
 
+    def test_far_page_whose_server_fails(self):
+        page, folder = self.ask()
+        spec = Path(folder) / "page.json"
+        spec.write_text(json.dumps({k: v for k, v in json.loads(spec.read_text()).items() if k != "close_keys"}))
+        shown = self.run_tool("present", "far/t5", folder)
+        self.assertEqual((shown.returncode, "close_keys" in shown.stderr), (1, True), "the column counts the failures")
+        self.assertEqual(self.far_state(page), {"outcome": "pending"})
+
     def test_far_tab_that_is_taken(self):
         page, folder = self.ask()
         self.store.write_text(json.dumps({"far/tb1": {"id": "lazygit", "spec": {}}}))
