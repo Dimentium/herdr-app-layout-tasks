@@ -1,7 +1,8 @@
 # herdr-app-layout-tasks
 
 A layout for herdr-app that groups your spaces by task. It has a column on the left
-with the groups and a status block under the column. The status block has a pixel cat and usage bars.
+with the groups and a status block under the column. The status block has a pixel cat and the limits of
+your AI accounts.
 
 ![The layout: a column of groups, a status block, the terminal](docs/overview.svg)
 
@@ -14,8 +15,8 @@ The repository has these parts:
 | `layouts/tasks.json` | The layout: the column Tasks on the left, the terminal on the right. No tab bar |
 | `mods/tasks/` | The mod that draws the column, its menu and its name dialog |
 | `mods/web-page/` | The mod that shows a web page for `tools/html-overlay/herdr-html` |
-| `mods/status-block/` | The mod for the status block: a cat that taps while agents work, and usage bars |
-| `mods/status-block/usage/claude-usage.sh` | A usage script for a Claude account (macOS) |
+| `mods/status-block/` | The mod for the status block: a cat that taps while agents work, and the limits of your AI accounts |
+| `mods/status-block/usage/` | The usage scripts for Claude, Codex and DeepSeek |
 | `themes/catppuccin-mocha.json` | A dark theme |
 | `keys.tasks.json` | The keys of the layout. You add them to your `keys.json` |
 | `install.sh` | Links the files above into the folder of herdr-app |
@@ -31,7 +32,8 @@ in a layout of your own.
 - A Nerd Font in the terminal font, for the mark of a space on another machine (the character
   U+F0318). Without it the mark shows as an empty box.
 - Optional: `lazygit` and `yazi`, for the two items of the menu that start them.
-- For the usage script `claude-usage.sh`: macOS, `curl`, `jq`, and a login of Claude Code in the Keychain.
+- For the limits of accounts: `curl` and `jq`, and a login of Claude Code, Codex or Pi. See
+  [The services](#the-services).
 
 ## Install
 
@@ -257,10 +259,7 @@ block shows the error in its tooltip.
     "default": {
       "cat": "pixel-right-2x",
       "agents": ["claude-code"],
-      "usage": {
-        "title": "Claude",
-        "command": ["mods/status-block/usage/claude-usage.sh", "Claude Code-credentials"]
-      }
+      "usage": { "services": ["claude", "codex"] }
     }
   }
 }
@@ -282,13 +281,14 @@ the settings file.
 |---------|---------|---------|
 | `cat` | `true` | `false`: no cat. A text: the name of the cat that is shown first. A click on the cat shows the next one |
 | `agents` | all agents | A list of the programs whose working agents move the cat. A name is the `app` that the agent reports, for example `claude-code`. To see the name of an agent, run `hc get <terminal> --json` and read `status.app` |
-| `usage` | none | The usage bars. Without it the block draws no bar |
-| `usage.command` | - | The program and its arguments, as a list. See below |
+| `usage` | the three services | What the block shows beside the cat. `null`: nothing |
+| `usage.services` | `["claude", "codex", "deepseek"]` | The services whose limits the block shows while you use them. See [The services](#the-services) |
+| `usage.command` | - | A script of your own in place of the services: the program and its arguments, as a list. See below |
 | `usage.title` | `"Usage"` | The text for a meter that has no label |
 | `usage.every` | `300` | Seconds between two runs of the script. The least is 30 |
-| `usage.after_error` | `900` | Seconds to wait after an error. The least is 60 |
+| `usage.after_error` | `300` | Seconds to wait after an error. The least is 60. Without the layout of the repository the default is 900 |
 | `usage.timeout` | `30` | Seconds after which the block stops the script. From 1 to 120 |
-| `usage.on` | this computer | The name of a machine of herdr-core. The script runs there |
+| `usage.on` | this computer | Only for `usage.command`: the name of a machine of herdr-core. The script runs there |
 
 `usage.command`: the first item is the program. A name that starts with `~/` is in your home folder.
 A path with a `/` that is not absolute is in the folder of the app. A name without a `/` is searched in
@@ -305,21 +305,27 @@ agent: it lifts a paw now and then. Two: the paws tap in turn. Three or more: bo
 not get the keys that you type in a terminal, so the cat cannot follow your typing. The choice of the cat
 is saved for each block, under its name.
 
-**The usage bars.** A script gives the numbers (see below). The block draws one bar of 20 segments for
-each meter, with the percent. When a meter has a period, a taller segment shows how much of the period is
-gone, and the text shows the time that is left. The bar has the color of a blocked agent when the use is
-ahead of the time. If the script fails, the block shows "<title>: no data", and the tooltip has the
-reason. The last good numbers stay on the screen. The block runs the script in the background, one run
-at a time. A slow script does not stop the window.
+**The limits.** Scripts give the numbers (see below). A meter is drawn in one of two ways:
+
+- *What is left*, as a text. A subscription has one row, for example `Claude 72% 37m 40% 11h`: 72% of the
+  window of five hours is left, and it is full again in 37 minutes. Then the same for the window of seven
+  days. The number is yellow from 25% down and red from 10% down. A prepaid account shows its balance.
+- *The use against a limit*, as a bar of 20 segments. A budget of a month is drawn so. A taller segment
+  shows how much of the period is gone. The bar has the color of a blocked agent when the use is ahead of
+  the time. The text shows what is left of the money and of the period.
+
+The tooltip has the details, for example the clock time at which a window is full again. If a script
+fails, the last good numbers stay and are dim, and the tooltip has the reason. Without earlier numbers the
+block shows "<title>: no data". The scripts run in the background. A slow script does not stop the window.
 
 The block keeps the last answer and its time in a shared value. When you reload the mod, it does not
 ask again before the time. This protects services that limit the number of requests.
 
 **Several blocks.** You can show several blocks. Each block has its own timers, its own cat (it counts
-only its `agents`) and its own usage command. Blocks that have the same command share the answer.
+only its `agents`) and its own `usage`. Blocks that have the same service or command share the answer.
 
-**The size.** The block of the layout is 72 pixels high. A block with several meters needs more room:
-change `size.px` of the block in a layout of your own.
+**The size.** The block of the layout is 72 pixels high. It has room for three rows, and one of them can
+be a bar. A block with more needs more room: change `size.px` of the block in a layout of your own.
 
 ### Your own cats
 
@@ -339,9 +345,47 @@ theme. A frame of the type `png`, `jpg`, `gif` or `webp` shows as it is. An anim
 its first frame. A cat is drawn at 60 x 40. A file `cat.json` with `{ "width": N, "height": N }` gives
 another size, up to 160 x 80.
 
+## The services
+
+The block shows a service only while you use it: an agent of it is open in herdr-app, or was open in the
+last 24 hours, or Pi used it in the last 24 hours. The block does not ask a service that is not shown.
+
+| Service | In use when | The numbers come from | The login |
+|---------|-------------|-----------------------|-----------|
+| `claude` | Claude Code is open, or Pi uses `anthropic` | The endpoint of the usage screen of Claude Code | Claude Code (the Keychain, or `~/.claude/.credentials.json` on Linux), then Pi |
+| `codex` | Codex is open, or Pi uses `openai-codex` | Codex itself: `codex app-server` | Codex reads its own |
+| `deepseek` | Pi uses `deepseek` | The [public endpoint](https://api-docs.deepseek.com/api/get-user-balance) for the balance | The API key of Pi |
+
+**Where the block asks.** If an agent is open on this computer, the block asks here. If it is open only on
+another machine of herdr-core, the script runs on that machine, because the agent keeps its login valid
+there. The machine needs `jq` and `curl`, but no copy of this repository. Only the numbers come back. If
+that machine does not answer, the block asks here.
+
+**Pi.** herdr-app sees that an agent is Pi, but not which provider it uses. The block reads the names of
+the providers from the session files of Pi (`~/.pi/agent/sessions`) on this computer. It does not know the
+providers of Pi on another machine.
+
+**The logins.** The scripts read a login that is already there. They never renew it, because that would log
+the agent out. A login goes only to its own service, on the standard input of `curl`. The scripts never
+print it, and the mod never sees it. If the block says that there is no valid login, start the agent.
+
+**The endpoint of Claude is not a public API.** It can change or stop at any time. The service answers with
+HTTP 429 when it is asked too often: do not set `usage.every` to a low value.
+
+An account without limits, such as an API key in Codex, has no row.
+
+### A second Claude account
+
+`mods/status-block/usage/claude-usage.sh [KEYCHAIN_SERVICE]` reads only the login in the Keychain record
+that you name. Use it as `usage.command` in a block of its own:
+
+```json
+"usage": { "title": "Work", "command": ["mods/status-block/usage/claude-usage.sh", "<record>"] }
+```
+
 ## Usage scripts
 
-A usage script is any program that prints JSON on its standard output and exits with 0. If it fails,
+For another service, write a script and name it in `usage.command`. A usage script is any program that prints JSON on its standard output and exits with 0. If it fails,
 it exits with another code and writes the reason on its standard error. The last line is the reason that
 the block shows.
 
@@ -357,7 +401,7 @@ The answer is one object with a list of meters:
       "unit": "%",
       "period": { "start": "2026-12-16T10:00:00Z", "end": "2026-12-16T15:00:00Z" }
     },
-    { "label": "week", "used": 5, "limit": 20 }
+    { "label": "week", "left": 80, "unit": "%" }
   ]
 }
 ```
@@ -366,35 +410,18 @@ One meter can also be the answer itself: `{ "used": 1234, "limit": 5000, "expone
 
 | Field | Meaning |
 |-------|---------|
-| `used`, `limit` | Numbers. Required. `limit` is more than 0. A `used` above `limit` is shown as it is |
-| `label` | The text over the bar. Default: `usage.title` |
-| `exponent` | The numbers are in units of 10 to the power of minus `exponent`. For `1234` and `2`, the block shows `12.3`. Default 0 |
+| `used`, `limit` | Numbers. The meter is a bar. `limit` is more than 0. A `used` above `limit` is shown as it is |
+| `left` | A number, in place of `used` and `limit`. The meter is a text. All the texts of a script share one row, in the order of the list |
+| `label` | The text over a bar, and the name of a text in the tooltip. Default: `usage.title` |
+| `exponent` | The numbers are in units of 10 to the power of minus `exponent`. For `1234`, `2` and `USD`, the block shows `$12.34`. Default 0 |
 | `unit` | The text after the numbers, for example `USD` or `%`. `currency` is read as the same field |
-| `period` | `start` and `end` as ISO 8601 times. The taller segment is the part of the period that is gone. Without it there is no taller segment |
+| `period` | `start` and `end` as ISO 8601 times. For a bar, the taller segment is the part of the period that is gone. For a text, the block shows the time to `end` |
 
 A meter can be a monthly spend, a window of five hours, a week, or a percent. The script decides.
 The block only draws what the script says.
 
 If the answer is not JSON, has no meter, or has a meter with wrong numbers, the block treats it as an
 error.
-
-### The Claude script
-
-`mods/status-block/usage/claude-usage.sh [KEYCHAIN_SERVICE]` prints the spend of a Claude account in
-the calendar month (UTC) against its spend limit.
-
-- It reads the login of Claude Code from the macOS Keychain. The record is named by the argument, or by
-  `$CLAUDE_KEYCHAIN_SERVICE`, or it is `Claude Code-credentials`. For a second account, use the same
-  script with the name of the second record as the argument.
-- It asks the endpoint that Claude Code uses for its own usage screen. **That endpoint is not a public
-  API.** It can change or stop at any time. Then the block shows "no data". The service can also answer
-  with HTTP 429 when it is asked too often: do not set `usage.every` to a low value.
-- The token goes to `curl` on its standard input. The script never prints it, and the mod never sees it.
-- Only Claude Code renews the token. If the script says that the token is expired, start Claude Code.
-- It shows a spend limit. An account with other limits (for example five hours and a week) needs another
-  script. Write one with the contract above.
-
-The repository has no scripts for other agents or providers.
 
 ## Limits
 
@@ -413,7 +440,7 @@ The repository has no scripts for other agents or providers.
 ```sh
 node tests/tasks-model.test.mjs     # the groups, the marks, the jump keys
 node tests/status-model.test.mjs    # the settings, the cats, the usage answer
-node tests/usage.test.mjs           # fake usage scripts and the Claude script (needs jq)
+node tests/usage.test.mjs           # fake usage scripts and the scripts of the services (needs jq)
 ```
 
 Check a mod in the app with `herdr-app check mods/<name>`. Run it on a copy of the folder, because the

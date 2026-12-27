@@ -10,6 +10,16 @@ export const DEFAULT_TIMEOUT = 30;
 const MIN_EVERY = 30;
 const MIN_AFTER_ERROR = 60;
 
+// The services whose limits the mod can show by itself. `app`: what an agent of the service reports to
+// Herdr. `pi`: the name of the provider in Pi. The script is `usage/<service>-usage.sh`.
+export const SERVICES = {
+  claude: { title: "Claude", app: "claude-code", pi: "anthropic" },
+  codex: { title: "Codex", app: "codex", pi: "openai-codex" },
+  deepseek: { title: "DeepSeek", app: null, pi: "deepseek" },
+};
+export const RECENT = 24 * 3600 * 1000; // ms: a service that was not used for longer is not shown
+const SEEN_EVERY = 10 * 60 * 1000; // ms: how often the time of an open agent is saved again
+
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const seconds = (v, fallback, min, max) => (Number.isFinite(v) && v >= min && v <= max ? v : fallback);
 
@@ -18,7 +28,7 @@ const seconds = (v, fallback, min, max) => (Number.isFinite(v) && v >= min && v 
 // because of a wrong setting.
 //   cat:    false | true | "name" (the cat shown first)
 //   agents: null (every agent) | ["claude-code", ...] (the `app` of the agents that move the cat)
-//   usage:  null | { command: [argv], title, every, afterError, timeout, on }
+//   usage:  null | { command: [argv] or null, services: [...], title, every, afterError, timeout, on }
 export function blockConfig(props) {
   const p = isObject(props) ? props : {};
   const agents = Array.isArray(p.agents) ? p.agents.filter((a) => typeof a === "string" && a) : null;
@@ -26,9 +36,11 @@ export function blockConfig(props) {
   if (isObject(p.usage)) {
     const raw = p.usage.command;
     const command = (typeof raw === "string" ? [raw] : Array.isArray(raw) ? raw : []).filter((x) => typeof x === "string" && x);
-    if (command.length) {
+    const services = (Array.isArray(p.usage.services) ? p.usage.services : []).filter((s) => Object.hasOwn(SERVICES, s));
+    if (command.length || services.length) {
       usage = {
-        command,
+        command: command.length ? command : null, // a command of the user goes before the services
+        services: command.length ? [] : [...new Set(services)],
         title: typeof p.usage.title === "string" && p.usage.title ? p.usage.title : "Usage",
         every: seconds(p.usage.every, DEFAULT_EVERY, MIN_EVERY, 86400),
         afterError: seconds(p.usage.after_error, DEFAULT_AFTER_ERROR, MIN_AFTER_ERROR, 86400),
@@ -61,27 +73,66 @@ export function resolveCommand(command, home, app) {
 
 // The key of the stored answer of a usage script: the same command shares it.
 export const usageKey = (usage) => `status.usage.${usage.on ? `${usage.on}:` : ""}${usage.command.join(" ")}`;
+export const serviceKey = (service) => `status.usage.service ${service}`;
+export const serviceScript = (service) => `mods/status-block/usage/${service}-usage.sh`;
+
+// ---- the services that are in use ---------------------------------------------------------------
+
+// `seen`: { service: { at, on } } - when Herdr last had an open agent of the service, and on which
+// machine (null: this computer, which goes first). Returns the same object when nothing is worth saving.
+export function seenNow(seen, agents, now) {
+  let next = seen;
+  for (const [service, { app }] of Object.entries(SERVICES)) {
+    const open = app ? agents.filter((a) => a.app === app) : [];
+    if (!open.length) continue;
+    const machines = open.map((a) => (a.address.includes("/") ? a.address.slice(0, a.address.indexOf("/")) : null));
+    const on = machines.includes(null) ? null : machines[0];
+    const old = seen[service];
+    if (old && old.on === on && now - old.at < SEEN_EVERY) continue;
+    next = { ...next, [service]: { at: now, on } };
+  }
+  return next;
+}
+
+// The output of `pi-providers.sh` -> { provider: ms of its last answer }.
+export function parseProviders(text) {
+  const last = {};
+  for (const line of text.split("\n").filter(Boolean)) {
+    for (const [name, time] of Object.entries(JSON.parse(line))) last[name] = Math.max(last[name] ?? 0, Date.parse(time) || 0);
+  }
+  return last;
+}
+
+// Was the service used in the last 24 hours, in Herdr or in Pi?
+export const inUse = (service, seen, providers, now) =>
+  now - Math.max(seen[service]?.at ?? 0, providers[SERVICES[service].pi] ?? 0) < RECENT;
+
+// Where to ask, in turn: the machine of the agent, which keeps its login valid, then this computer.
+export const placesOf = (on) => (on ? [on, null] : [null]);
 
 // ---- the answer of a usage script -------------------------------------------------------------
 
-// The text on stdout -> [{ label, used, limit, exponent, unit, period: { start, end } | null }].
-// Either { "meters": [...] } or one meter as an object. Throws an Error with the reason.
+// The text on stdout -> [{ label, used, limit, left, exponent, unit, period: { start, end } | null }].
+// A meter has `used` and `limit` (a bar) or `left` (a text); the others are null. The answer is either
+// { "meters": [...] } or one meter as an object. Throws an Error with the reason.
 export function parseUsage(text) {
   let data;
   try { data = JSON.parse(text); } catch { throw new Error("the answer is not JSON"); }
   const list = isObject(data) && Array.isArray(data.meters) ? data.meters : isObject(data) ? [data] : null;
-  if (!list || !list.length) throw new Error("no meters in the answer");
+  if (!list) throw new Error("no meters in the answer");
   return list.map((m, i) => {
-    if (!isObject(m) || !Number.isFinite(m.used) || !Number.isFinite(m.limit) || m.limit <= 0 || m.used < 0) {
-      throw new Error(`meter ${i + 1}: "used" and "limit" must be numbers and "limit" above 0`);
+    const text = isObject(m) && Number.isFinite(m.left);
+    if (!text && (!isObject(m) || !Number.isFinite(m.used) || !Number.isFinite(m.limit) || m.limit <= 0 || m.used < 0)) {
+      throw new Error(`meter ${i + 1}: "used" and "limit" must be numbers and "limit" above 0, or "left" a number`);
     }
     const unit = m.unit ?? m.currency;
     const start = Date.parse(m.period?.start);
     const end = Date.parse(m.period?.end);
     return {
       label: typeof m.label === "string" && m.label ? m.label.slice(0, 40) : null,
-      used: m.used,
-      limit: m.limit,
+      used: text ? null : m.used,
+      limit: text ? null : m.limit,
+      left: text ? m.left : null,
       exponent: Number.isInteger(m.exponent) && m.exponent >= 0 && m.exponent <= 6 ? m.exponent : 0,
       unit: typeof unit === "string" ? unit.slice(0, 12) : "",
       period: Number.isFinite(start) && Number.isFinite(end) && end > start ? { start, end } : null,
@@ -114,6 +165,23 @@ export async function readUsage(run, usage, home, app) {
   return parseUsage(String(r.stdout ?? ""));
 }
 
+// The limits of a service from the first place that answers. `load(path)`: the text of a file of the
+// app; another machine gets the script as an argument, so it needs no copy of this repository. When no
+// place answers, the error is the one of the first: there the agent is.
+export async function readService(run, load, service, usage, on, home, app) {
+  const script = serviceScript(service);
+  let failure = null;
+  for (const place of placesOf(on)) {
+    try {
+      const command = place ? ["sh", "-c", await load(script), script] : [script];
+      return await readUsage(run, { ...usage, command, on: place }, home, app);
+    } catch (e) {
+      failure ??= place ? new Error(`${place}: ${e.message}`) : e;
+    }
+  }
+  throw failure;
+}
+
 export const share = (used, limit) => (limit > 0 ? Math.max(0, used / limit) : 0);
 
 // The part of the period that has passed (0 to 1); null without a period.
@@ -130,10 +198,56 @@ export function timeLeft(period, now) {
   return `${min}m`;
 }
 
-// A number of a meter for the screen, in its unit (the exponent moves the decimal point).
-export function amount(value, exponent) {
-  const v = value / 10 ** exponent;
-  return Math.abs(v) >= 100 ? v.toFixed(0) : String(+v.toFixed(1));
+// A number of a meter for the screen: "$6.43", "310 EUR", "75%". The exponent moves the decimal point.
+export function withUnit(value, exponent, unit) {
+  const v = Math.abs(value / 10 ** exponent);
+  const text = v >= 100 || unit === "%" ? v.toFixed(0) : exponent ? v.toFixed(Math.min(2, exponent)) : String(+v.toFixed(1));
+  const sign = value < 0 ? "-" : "";
+  if (unit === "USD") return `${sign}$${text}`;
+  return `${sign}${text}${unit === "%" ? "%" : unit ? ` ${unit}` : ""}`;
+}
+
+// The time to `end` in a few characters: "59m", "1h52", "28h", "6d"; null when it is over.
+export function shortLeft(end, now) {
+  const min = Math.floor((end - now) / 60000);
+  if (min < 1) return null;
+  if (min < 60) return `${min}m`;
+  if (min < 600) return `${Math.floor(min / 60)}h${String(min % 60).padStart(2, "0")}`;
+  return min < 2880 ? `${Math.floor(min / 60)}h` : `${Math.floor(min / 1440)}d`;
+}
+
+// A moment on the clock of this computer: "16:50", on another day "Mon 04:00".
+export function clock(ms, now) {
+  const d = new Date(ms);
+  const time = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  const today = d.toDateString() === new Date(now).toDateString();
+  return today ? time : `${["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][d.getDay()]} ${time}`;
+}
+
+// What a text meter shows: { left, time, level }. A window that is over is full again. `level`: "low" from
+// 25% down, "out" from 10% down (the levels at which the usage service of Claude warns), else null.
+export function leftOf(m, now) {
+  const over = m.unit === "%" && Boolean(m.period) && m.period.end <= now;
+  const left = over ? 100 : m.left;
+  return {
+    left: withUnit(left, m.exponent, m.unit),
+    time: m.period && !over ? shortLeft(m.period.end, now) : null,
+    level: m.unit !== "%" ? null : left <= 10 ? "out" : left <= 25 ? "low" : null,
+  };
+}
+
+// The tooltip of a source { title, meters, error, good }.
+export function describe({ title, meters, error, good }, now) {
+  const parts = (meters ?? []).map((m) => {
+    const name = m.label ? `${m.label}: ` : "";
+    if (!Number.isFinite(m.left)) {
+      return `${name}${withUnit(m.used, m.exponent, m.unit)} of ${withUnit(m.limit, m.exponent, m.unit)} used. The taller segment is the time that has passed`;
+    }
+    const { left, time } = leftOf(m, now);
+    return `${name}${left} left${time ? `, full again ${clock(m.period.end, now)}` : ""}`;
+  });
+  if (error) parts.push(good ? `old, read ${clock(good, now)}: ${error}` : error);
+  return `${title} · ${parts.join(" · ") || "reading"}`;
 }
 
 // ---- the cats ---------------------------------------------------------------------------------

@@ -80,10 +80,15 @@ assert.equal(readFileSync(new URL("../mods/status-block/settings-core.js", impor
   assert.equal(m.blockConfig({ usage: {} }).usage, null);
   assert.equal(m.blockConfig({ usage: { command: [] } }).usage, null);
   assert.deepEqual(m.blockConfig({ usage: { command: "~/bin/u" } }).usage,
-    { command: ["~/bin/u"], title: "Usage", every: 300, afterError: 900, timeout: 30, on: null });
+    { command: ["~/bin/u"], services: [], title: "Usage", every: 300, afterError: 900, timeout: 30, on: null });
   const u = m.blockConfig({ usage: { command: ["a", "b"], title: "T", every: 5, after_error: 10, timeout: 999, on: "host" } }).usage;
   assert.deepEqual([u.every, u.afterError, u.timeout, u.on, u.title], [300, 900, 30, "host", "T"]); // too small or too big: the default
   assert.equal(m.blockConfig({ usage: { command: ["a"], every: 60 } }).usage.every, 60);
+  const s = m.blockConfig({ usage: { services: ["claude", "nobody", "claude", "toString", "codex"] } }).usage;
+  assert.deepEqual([s.command, s.services], [null, ["claude", "codex"]]);
+  assert.equal(m.blockConfig({ usage: { services: ["nobody"] } }).usage, null);
+  // the command in the settings file of a user goes before the services of the layout
+  assert.deepEqual(m.blockConfig({ usage: { services: ["claude"], command: ["a"] } }).usage.services, []);
   console.log("block config passed");
 }
 
@@ -111,7 +116,10 @@ assert.equal(readFileSync(new URL("../mods/status-block/settings-core.js", impor
 // the answer of a usage script
 {
   const one = m.parseUsage('{"used":1234,"limit":5000,"exponent":2,"currency":"USD"}');
-  assert.deepEqual(one, [{ label: null, used: 1234, limit: 5000, exponent: 2, unit: "USD", period: null }]);
+  assert.deepEqual(one, [{ label: null, used: 1234, limit: 5000, left: null, exponent: 2, unit: "USD", period: null }]);
+  assert.deepEqual(m.parseUsage('{"left":643,"exponent":2,"unit":"USD"}'),
+    [{ label: null, used: null, limit: null, left: 643, exponent: 2, unit: "USD", period: null }]);
+  assert.deepEqual(m.parseUsage('{"meters":[]}'), []); // an account without limits
   const two = m.parseUsage(JSON.stringify({ meters: [
     { label: "5 hours", used: 37, limit: 100, unit: "%", period: { start: "2026-12-16T10:00:00Z", end: "2026-12-16T15:00:00Z" } },
     { label: "week", used: 5, limit: 20, period: { start: "bad", end: "2026-12-20T00:00:00Z" } },
@@ -120,7 +128,7 @@ assert.equal(readFileSync(new URL("../mods/status-block/settings-core.js", impor
   assert.deepEqual(two[0].period, { start: Date.parse("2026-12-16T10:00:00Z"), end: Date.parse("2026-12-16T15:00:00Z") });
   assert.equal(two[1].period, null);
   assert.equal(two[1].exponent, 0);
-  for (const bad of ["", "x", "[]", "null", "3", "{}", '{"meters":[]}', '{"used":1}', '{"used":1,"limit":0}', '{"used":-1,"limit":5}',
+  for (const bad of ["", "x", "[]", "null", "3", "{}", '{"left":"5"}', '{"used":1}', '{"used":1,"limit":0}', '{"used":-1,"limit":5}',
     '{"used":"1","limit":5}', '{"meters":[{"used":1,"limit":5},{"used":1}]}']) {
     assert.throws(() => m.parseUsage(bad), Error, bad);
   }
@@ -145,11 +153,54 @@ assert.equal(readFileSync(new URL("../mods/status-block/settings-core.js", impor
   assert.equal(m.timeLeft(at(125), 0), "2h 5m");
   assert.equal(m.timeLeft(at(1500), 0), "1d 1h");
   assert.equal(m.timeLeft(at(3 * 1440 + 90), 0), "3d");
-  assert.equal(m.amount(1234, 2), "12.3");
-  assert.equal(m.amount(123456, 2), "1235");
-  assert.equal(m.amount(37, 0), "37");
-  assert.equal(m.amount(0.04, 0), "0");
+  assert.equal(m.withUnit(643, 2, "USD"), "$6.43");
+  assert.equal(m.withUnit(31049, 2, "USD"), "$310");
+  assert.equal(m.withUnit(-1234, 2, "USD"), "-$12.34");
+  assert.equal(m.withUnit(1230, 2, "EUR"), "12.30 EUR");
+  assert.equal(m.withUnit(79.5, 0, "%"), "80%");
+  assert.equal(m.withUnit(7.25, 0, "h"), "7.3 h");
+  assert.equal(m.withUnit(0.04, 0, ""), "0");
   console.log("bar passed");
+}
+
+// what is left: the text of a window and of a balance
+{
+  const now = Date.parse("2026-12-27T15:00:00Z");
+  const min = (n) => m.shortLeft(now + n * 60000, now);
+  assert.deepEqual([min(0.5), min(59), min(65), min(112), min(599), min(600), min(28 * 60), min(2880), min(6.9 * 1440)],
+    [null, "59m", "1h05", "1h52", "9h59", "10h", "28h", "2d", "6d"]);
+  const window = (left, end) => ({ label: "5h", left, exponent: 0, unit: "%", period: end === null ? null : { start: 0, end: now + end * 60000 } });
+  assert.deepEqual(m.leftOf(window(75, 59), now), { left: "75%", time: "59m", level: null });
+  assert.equal(m.leftOf(window(25, 59), now).level, "low");
+  assert.equal(m.leftOf(window(10, 59), now).level, "out");
+  assert.deepEqual(m.leftOf(window(3, -1), now), { left: "100%", time: null, level: null }); // the window is over
+  assert.deepEqual(m.leftOf(window(100, null), now), { left: "100%", time: null, level: null }); // it has not begun
+  assert.deepEqual(m.leftOf({ left: 5, exponent: 2, unit: "USD", period: null }, now), { left: "$0.05", time: null, level: null });
+  assert.match(m.describe({ title: "Claude", meters: [window(75, 59)], error: null, good: now }, now), /^Claude · 5h: 75% left, full again \d\d:59$/);
+  assert.match(m.describe({ title: "Claude", meters: [window(75, 59)], error: "no login", good: now }, now), / · old, read \d\d:00: no login$/);
+  assert.equal(m.describe({ title: "Codex", meters: null, error: "codex not found", good: 0 }, now), "Codex · codex not found");
+  console.log("left passed");
+}
+
+// the services in use: agents in Herdr on any machine, providers of Pi on this computer
+{
+  const now = 1e12;
+  const agent = (app, address) => ({ app, address });
+  const seen = m.seenNow({}, [agent("claude-code", "lin/t1"), agent("pi", "t2"), agent(null, "t3")], now);
+  assert.deepEqual(seen, { claude: { at: now, on: "lin" } });
+  assert.equal(m.seenNow(seen, [agent("claude-code", "lin/t1")], now + 1000), seen); // nothing to save
+  assert.equal(m.seenNow(seen, [], now + 1000), seen);
+  // an agent on this computer goes first
+  assert.deepEqual(m.seenNow(seen, [agent("claude-code", "lin/t1"), agent("claude-code", "t9")], now + 1000).claude, { at: now + 1000, on: null });
+  assert.equal(m.seenNow(seen, [agent("claude-code", "lin/t1")], now + 600000).claude.at, now + 600000);
+  const providers = m.parseProviders('{"anthropic":"2001-09-09T01:46:40.000Z"}\n{"anthropic":"2001-09-08T01:46:40.000Z","x":"bad"}\n');
+  assert.deepEqual(providers, { anthropic: now, x: 0 });
+  assert.equal(m.inUse("claude", {}, providers, now + m.RECENT - 1), true);
+  assert.equal(m.inUse("claude", {}, providers, now + m.RECENT), false);
+  assert.equal(m.inUse("claude", { claude: { at: now, on: "lin" } }, {}, now + 1), true);
+  assert.equal(m.inUse("deepseek", seen, providers, now), false);
+  assert.deepEqual([m.placesOf(null), m.placesOf(undefined), m.placesOf("lin")], [[null], [null], ["lin", null]]);
+  console.log("services passed");
 }
 
 // is a read due: the claim of a copy that reads now stops the others

@@ -37,7 +37,7 @@
             "props": {
               "name": "default",
               "cat": true,
-              "usage": { "title": "Claude", "command": ["mods/status-block/usage/claude-usage.sh"] }
+              "usage": { "services": ["claude", "codex", "deepseek"], "after_error": 300 }
             }
           }
         }
