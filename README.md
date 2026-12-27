@@ -72,6 +72,69 @@ ln -sfn "$PWD/mods/tasks" ~/.config/herdr-app/mods/tasks
 
 To go back: delete the links, and move the `.bak` files back.
 
+## Full setup of a Mac, with web pages and webrev
+
+The layout works with the official herdr-app. Web pages from agents need a build of herdr-app that can
+show them (see [HTML pages and webrev](#html-pages-and-webrev)). These steps set up both, on a Mac with
+Apple Silicon.
+
+1. Install the app. The first time, use the full name of the cask: Homebrew 7 trusts a cask of another
+   tap only then.
+
+   ```sh
+   brew tap dimentium/herdr https://github.com/Dimentium/herdr-app-layout-tasks
+   brew install --cask dimentium/herdr/herdr-own
+   ```
+
+   It goes to `~/Applications/Herdr Own.app`, next to the official app, and uses the same settings.
+
+2. Install the layout.
+
+   ```sh
+   git clone https://github.com/Dimentium/herdr-app-layout-tasks.git
+   cd herdr-app-layout-tasks
+   ./install.sh --apply
+   ```
+
+   If you have a clone from another address, run
+   `git remote set-url origin https://github.com/Dimentium/herdr-app-layout-tasks.git` and
+   `git pull --ff-only` in it instead of `git clone`. Add the keys that the script names to `keys.json`.
+
+3. Add `"native_views": true` to `~/.config/herdr-app/settings.json`.
+
+4. Give the agents the skill `webrev`. Link it from the clone, so that it finds `herdr-html` beside it.
+
+   ```sh
+   mkdir -p ~/.agents/skills ~/.claude/skills
+   ln -sfn "$PWD/tools/webrev" ~/.agents/skills/webrev     # Pi and Codex
+   ln -sfn "$PWD/tools/webrev" ~/.claude/skills/webrev     # Claude Code
+   ```
+
+   - **Codex**: start it with `codex --no-daemon`. Its shared background server can have the variables
+     of another terminal, and then the page opens over the tab of that one. Codex asks for permission to
+     run the script outside its sandbox: the script talks to herdr-app.
+   - **Claude Code**, optional: a session that you resume can pick up the page it was waiting for. Add
+     this entry to the list `hooks.SessionStart` in `~/.claude/settings.json`:
+
+     ```json
+     {"matcher": "resume", "hooks": [{"type": "command", "command": "~/.claude/skills/webrev/scripts/webrev.py claude-hook", "asyncRewake": true, "timeout": 60}]}
+     ```
+
+5. Quit the official Herdr and open `~/Applications/Herdr Own.app`. macOS can ask once if you want to open
+   an app from the internet. For the name `Herdr`, macOS opens the official app.
+
+6. Start the agents again, and ask one: `webrev README.md`. The page opens over its tab, and the agent gets
+   your answer.
+
+On another machine that Herdr is connected to, only steps 2 and 4 are needed, without `install.sh`: a
+clone and the links. It needs Python 3.9 or later.
+
+To update: `git pull` in the clone, `brew update`, `brew upgrade --cask herdr-own`, then quit Herdr Own and
+open it again. Terminals and agents go on. It does not update itself.
+
+To go back: quit Herdr Own and open the official app. The layout and the settings stay as they are; only
+the web pages and webrev do not work there.
+
 ## The column
 
 - Every space is in one group. A group has a free name and a number: its place in the column, from 1.
@@ -367,16 +430,9 @@ of [herdr-app#1787](https://github.com/herdrdev/herdr-app/pull/1787), with `"nat
 yazi open in a dialog over the window, one at a time.
 
 A build with both, from the branch `native-web` of [this fork](https://github.com/Dimentium/herdr-app),
-is in the cask `herdr-own` (Apple Silicon, signed and notarized):
-
-```sh
-brew tap dimentium/herdr https://github.com/Dimentium/herdr-app-layout-tasks
-brew install --cask dimentium/herdr/herdr-own     # later: brew upgrade --cask herdr-own
-```
-
-It goes to `~/Applications/Herdr Own.app`, next to the official app, and uses the same settings. Quit the
-official app before you open it, and open it again after an upgrade. It does not update itself. For a new
-release (`scripts/release-own` in the fork), change `version` and `sha256` in `Casks/herdr-own.rb`.
+is in the cask `herdr-own` (signed and notarized). To install it, see
+[Full setup of a Mac](#full-setup-of-a-mac-with-web-pages-and-webrev). For a new release
+(`scripts/release-own` in the fork), change `version` and `sha256` in `Casks/herdr-own.rb`.
 
 ```sh
 tools/html-overlay/herdr-html open --html page.html --js     # prints {"id", "result"}
@@ -426,12 +482,8 @@ tools/webrev/scripts/webrev.py result <page-id>
 tools/webrev/scripts/webrev.py wait <page-id>
 ```
 
-To give the agents the skill, link it from the clone, so that it finds `herdr-html` beside it:
-
-```sh
-ln -s "$PWD/tools/webrev" ~/.agents/skills/webrev     # Pi and Codex
-ln -s "$PWD/tools/webrev" ~/.claude/skills/webrev     # Claude Code
-```
+To give the agents the skill, see step 4 of
+[Full setup of a Mac](#full-setup-of-a-mac-with-web-pages-and-webrev).
 
 Notes that were not sent are kept: the same document opened again shows them, also after a restart of
 Herdr. A changed document starts clean.
