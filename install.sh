@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Links the layout `tasks`, its two mods and its theme into the folder of herdr-app
+# Links the layout `tasks`, its mods and its theme into the folder of herdr-app
 # (~/.config/herdr-app, or $HERDR_APP_HOME), entry by entry:
 #
 #   layouts/*.json  ->  <app folder>/layouts/
