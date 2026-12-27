@@ -257,7 +257,7 @@ block shows the error in its tooltip.
   "tasks": { "cycle": "all" },
   "blocks": {
     "default": {
-      "cat": "pixel-right-2x",
+      "cat": "pixel-right",
       "agents": ["claude-code"],
       "usage": { "services": ["claude", "codex"] }
     }
@@ -450,9 +450,9 @@ check writes `gpui-kit.d.ts` and `jsconfig.json` into it.
 
 The code is under the MIT license (`LICENSE`).
 
-The frames of the cats `pixel-right` and `pixel-right-2x` come from the bitmaps of
+The frames of the cat `pixel-right` come from the bitmaps of
 [zmk-dongle-display-view](https://github.com/mctechnology17/zmk-dongle-display-view), which is under the
-MIT license. The notice and the changes are in `NOTE.md` in each cat folder.
+MIT license. The notice and the changes are in `NOTE.md` in the folder of the cat.
 
 ## HTML pages and webrev
 
