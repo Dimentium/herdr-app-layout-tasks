@@ -221,6 +221,30 @@ export function withPages(spaces, asks) {
 export const pages = (spaces) => spaces.flatMap((s) => (s.tabs ?? []).map((tab) => (
   { address: pageOf(tab.id), status: tab.page ? "blocked" : null, space: s.id, tab: tab.id, focused: Boolean(s.active && tab.active) })));
 
+// The label that herdr-html puts on the terminal of an agent on another machine: the folder of a page that
+// waits there. The herdr-html of this computer shows it.
+export const PAGE_LABEL = "tasks.page";
+
+// The pages that agents on other machines ask for: [{ address, folder, tab, free }]. `tab`: the tab of the
+// terminal, or of the agent that started it; null when no tab shows it. `free`: no overlay is in the way.
+// herdr-html also gets the pages that can not be shown (no tab, an app without overlays for one tab): it
+// tells the agent, who would wait for nothing.
+export function farPages(terms, panes, spaces) {
+  const tabs = new Map(spaces.flatMap((s) => (s.tabs ?? []).map((tab) => [tab.id, tab])));
+  const terminal = new Map(terms.map((t) => [t.address, t]));
+  const tabOf = (t) => {
+    for (let at = t, up = 0; at && up < 8; at = terminal.get(at.parent), up++) {
+      const pane = panes.find((p) => p.terminal === at.address);
+      if (pane) return tabs.get(pane.tab) ?? null;
+    }
+    return null;
+  };
+  return terms.filter((t) => t.labels?.[PAGE_LABEL] && machineOf(t.address)).map((t) => {
+    const tab = tabOf(t);
+    return { address: t.address, folder: t.labels[PAGE_LABEL], tab: tab?.id ?? null, free: !tab?.overlay };
+  });
+}
+
 // The stack after a look at the statuses. `before` and `now`: { address: status } at the last look
 // and at this one; `active`: the agent that has the focus, or a list of them. An agent that starts to ask goes on top
 // (not the one with the focus, and not one that the last look did not know: after a start of the

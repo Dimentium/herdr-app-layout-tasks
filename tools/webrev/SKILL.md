@@ -6,7 +6,7 @@ allowed-tools: Bash(${CLAUDE_SKILL_DIR}/scripts/webrev.py:*)
 
 # webrev
 
-Requires macOS, a herdr-app with overlays over a tab and native web views, and the `herdr-html` helper (in this repository at `tools/html-overlay/herdr-html`; put it on PATH or set `HERDR_HTML`).
+Requires a herdr-app on macOS with overlays over a tab and native web views, and the `herdr-html` helper (in this repository at `tools/html-overlay/herdr-html`; put it on PATH or set `HERDR_HTML`). It also works in a terminal on another machine that this herdr-app is connected to: run it there the same way, and the page opens on the Mac of the user.
 
 ## Launch
 

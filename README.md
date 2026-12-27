@@ -385,6 +385,23 @@ tools/html-overlay/herdr-html close <page-id>
   lost; `--close-keys` lets them close a page that only shows something.
 - The size is `--size-percent` of the tab (95 by default) or `--width` and `--height` in px.
 
+### From another machine
+
+An agent on a machine that Herdr is connected to (`hc machine add`) uses the same commands, and the page
+opens on the Mac over the tab of that agent. The machine needs Python 3.9 and the folder `tools/` of this
+repository, for example a clone; it needs no herdr-app, no open port and no tunnel.
+
+- `open` leaves the page in a folder of the machine and puts the label `tasks.page` with that folder on
+  the terminal of the agent. The column looks for the label each second, so the layout `tasks` must be
+  shown. It fetches the page, shows it, and writes the answer back over the connection of Herdr.
+- When the connection is lost, the page stays open and tells that the answer was not sent; send it again
+  later. After a restart of Herdr, a page without an answer opens again by itself.
+- When the page can not be shown (no tab shows the terminal, or this herdr-app has no overlays over a
+  tab), the agent gets an error and does not wait.
+- `--cwd` is refused there: only the page itself is fetched. Put pictures and styles into it as `data:`.
+
+### webrev
+
 `tools/webrev/` is an adaptation of agterm's `annotate-document` cookbook (see `NOTICE.md`): it
 shows a markdown, text or HTML file this way and returns the annotations to the agent. It finds
 `herdr-html` next to it in the repository; to use another one, put it on `PATH` or set `HERDR_HTML`.

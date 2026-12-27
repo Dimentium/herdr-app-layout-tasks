@@ -45,7 +45,8 @@ document.querySelector('#path .base').textContent = shownName.slice(slash + 1);
 // the page answers herdr-html, which serves it, with plain requests relative to its own address
 const post = async (path, body) => {
   const reply = await fetch(path, {method: 'POST', body});
-  if (!reply.ok) throw new Error('herdr-html did not take the answer: ' + reply.status);
+  // the machine of the agent can be away: nothing is lost, and the user can send again
+  if (!reply.ok) throw new Error('Not sent, try again: ' + ((await reply.text()) || reply.status));
 };
 const showError = (e) => { document.getElementById('error').textContent = String(e && e.message ? e.message : e); };
 const keyLines = (k) => label(...k.split('-').map(Number));

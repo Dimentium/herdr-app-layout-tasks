@@ -3,7 +3,7 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { agents, appHome, checking, closeOverlay, exec, hc, home, layout, machines, nextCommand, notify, openOverlay, panes, readTextFile, run, setShared, settings, shared, spaces, terminals, window } from "herdr";
-import { HOME, KEY, MARKS, STACK, TOOL_LABEL, allIds, attend, childTabs, empty, firstTab, foldGroup, groupOf, heir, hiddenStatus, hiddenTerminals, hideTarget, homeFolder, homeMachine, jump, keyOf, leadPane, look, machineOf, mainGroup, neighbourGroup, nextTab, PAGES, pageOf, pages, place, placeNames, prune, qualify, read, readMarks, readStack, round, rowStatus, sendTo, settleMarks, spaceLabels, step, stops, tabLabel, toggleMark, withPages, worst } from "./model.js";
+import { HOME, KEY, MARKS, STACK, TOOL_LABEL, allIds, attend, childTabs, empty, farPages, firstTab, foldGroup, groupOf, heir, hiddenStatus, hiddenTerminals, hideTarget, homeFolder, homeMachine, jump, keyOf, leadPane, look, machineOf, mainGroup, neighbourGroup, nextTab, PAGES, pageOf, pages, place, placeNames, prune, qualify, read, readMarks, readStack, round, rowStatus, sendTo, settleMarks, spaceLabels, step, stops, tabLabel, toggleMark, withPages, worst } from "./model.js";
 import { REQUEST, gitOf, mutate, newSpaceId, showFirst, tabPlace, termOf } from "./place.js";
 import { MENU, openMenu } from "./menu.js";
 import { FILE, columnSettings, parseSettings } from "./settings-core.js";
@@ -20,6 +20,11 @@ const GIVE_UP = 1500; // ... and no longer than this for a terminal with its lab
 const STEADY = 3000; // a machine must be ready this long before the ids of its closed spaces go
 const GIT_EVERY = 60000;
 const SETTINGS_EVERY = 5000; // how often the settings file is read again
+// The tool that shows a page over a tab. The folder of the mod is a link into the repository.
+const HERDR_HTML = "mods/tasks/../../tools/html-overlay/herdr-html";
+const FAR_EVERY = 1000; // how often the terminals are looked through for pages of other machines
+const FAR_AGAIN = 5000; // a page that was open or did not open is tried again after this
+const FAR_TRIES = 3;
 
 const findNode = (node, id) => {
   if (node?.id === id) return node;
@@ -57,6 +62,8 @@ export class Column {
     this.lastActive = null;
     this.readySince = {}; // machine -> since when its layout is ready
     this.waiting = false;
+    this.far = {}; // "terminal folder" of a page of another machine -> { tab, at, tries, busy, over }
+    this.farAt = 0;
     if (checking()) return;
     if (shared(MENU)) setShared(MENU, null);
     if (shared(REQUEST)) setShared(REQUEST, null);
@@ -76,6 +83,49 @@ export class Column {
     for (const [tab, tool] of Object.entries(this.tools ?? {})) {
       if (open[tab] === tool.id) tool.seen = true;
       else if (tool.seen) { delete this.tools[tab]; hc(["kill", tool.address]).catch(() => {}); }
+    }
+  }
+
+  // The pages that agents on other machines ask for with a label on their terminal. herdr-html of this
+  // computer fetches such a page, shows it over the tab of the terminal and takes the answer back. While the
+  // label stays, a page that is gone (the app was restarted, the machine was away) is asked for again;
+  // herdr-html does not show one that has its answer.
+  farPages(cx, now) {
+    const terms = terminals();
+    const ready = (machine) => machines().find((m) => m.name === machine)?.layout === "ready";
+    const keys = new Set();
+    for (const page of farPages(terms, panes(), spaces())) {
+      const key = `${page.address} ${page.folder}`;
+      const machine = machineOf(page.address);
+      keys.add(key);
+      const seen = this.far[key] ??= { at: 0, tries: 0 };
+      seen.tab = page.tab;
+      if (!page.free) seen.at = now + FAR_AGAIN;
+      // The tabs of a machine can come a little later than its terminals.
+      const settled = page.tab || now - (this.readySince[machine] ?? now) >= STEADY;
+      if (!page.free || !settled || !ready(machine) || seen.busy || seen.over || now < seen.at) continue;
+      seen.busy = true;
+      cx.spawn(async () => {
+        let error = null;
+        try {
+          const r = await exec(`${appHome()}/${HERDR_HTML}`, ["present", page.address, page.folder], { timeout: 90_000 });
+          if (r.code !== 0) error = (r.stderr || r.stdout).trim() || `exit ${r.code}`;
+          else if (!r.stdout.trim()) seen.over = true; // it has its answer
+        } catch (e) { error = String(e?.message ?? e); }
+        Object.assign(seen, { busy: false, at: Date.now() + FAR_AGAIN, tries: error ? seen.tries + 1 : 0 });
+        if (seen.tries < FAR_TRIES) return;
+        seen.over = true;
+        notify({ title: `A page from ${machine} did not open`, body: error.slice(0, 300), level: "error" });
+      });
+    }
+    for (const [key, seen] of Object.entries(this.far)) {
+      const address = key.slice(0, key.indexOf(" "));
+      // While its machine is away, the terminal is not listed; the page stays.
+      if (keys.has(key) || (!terms.some((t) => t.address === address) && !ready(machineOf(address)))) continue;
+      delete this.far[key];
+      // The agent has its answer or took the page back.
+      const overlay = shared(PAGES)?.[seen.tab];
+      if (overlay && spaces().some((s) => s.tabs.some((t) => t.id === seen.tab && t.overlay === overlay))) closeOverlay(overlay);
     }
   }
 
@@ -171,6 +221,10 @@ export class Column {
       else if (request.kind === "assign") this.assign(request.terminal, request.space, request.group, cx);
     }
     if (this.waiting) cx.notify();
+    if (Date.now() - this.farAt >= FAR_EVERY) {
+      this.farAt = Date.now();
+      this.farPages(cx, this.farAt);
+    }
     if (!window()?.visible) return;
     if (!checking() && Date.now() - this.fileAt >= SETTINGS_EVERY) this.readSettings(cx);
     const now = Date.now();

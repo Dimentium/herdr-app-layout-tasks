@@ -78,7 +78,8 @@ POLL_SECONDS = 1.0
 # how long an active mark must stand still before it is replaced; a completed one is replaced at once
 MARK_STILL_SECONDS = 30.0
 # one record per page being waited on, so `wait` and the resume hook can pick up a page whose waiter was killed
-STATE_DIR = Path.home() / "Library" / "Application Support" / "herdr-webrev"
+STATE_DIR = (Path.home() / "Library" / "Application Support" if sys.platform == "darwin"
+             else Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state")) / "herdr-webrev"
 RECORD_MAX_AGE_SECONDS = 14 * 86400
 # herdr-html's error for a page it has no outcome for, as after a restart
 UNKNOWN_PAGE = "no such page"

@@ -168,6 +168,25 @@ console.log("model: all checks passed");
   assert.deepEqual(look(state, stack, S("t2"), { t2: "o1" })[1], []);
   // answered: the overlay is gone
   assert.deepEqual(look(state, stack, S("t1", null), { t2: "o1" })[1], []);
+  // pages of other machines: the label on the terminal, the tab of it or of the agent that started it
+  const label = (folder) => ({ "tasks.page": folder });
+  const terms = [
+    { address: "far/t1", labels: label("/tmp/a") },
+    { address: "far/t2", labels: {} },
+    { address: "far/t3", parent: "far/t2", labels: label("/tmp/b") },
+    { address: "far/t4", labels: label("/tmp/c") },
+    { address: "t5", labels: label("/tmp/d") }, // herdr-html of this computer needs no label
+    { address: "far/t6" },
+  ];
+  const farPanes = [{ terminal: "far/t1", tab: "far/tb1" }, { terminal: "far/t2", tab: "far/tb2" }, { terminal: "t5", tab: "tb5" }];
+  const farSpaces = (a, b) => [{ id: "far/s", tabs: [{ id: "far/tb1", overlay: a }, { id: "far/tb2", overlay: b }] }];
+  assert.deepEqual(m.farPages(terms, farPanes, farSpaces(null, "o1")), [
+    { address: "far/t1", folder: "/tmp/a", tab: "far/tb1", free: true },
+    { address: "far/t3", folder: "/tmp/b", tab: "far/tb2", free: false },
+    { address: "far/t4", folder: "/tmp/c", tab: null, free: true },
+  ]);
+  // an app without overlays for one tab: herdr-html tells the agent
+  assert.equal(m.farPages(terms, farPanes, farSpaces(undefined, null))[0].free, true);
   console.log("model: pages passed");
   // the names of the menu
   const git = { 1: { repo: "r", branch: "a" }, 2: { repo: "r", branch: "b" }, 3: { cwd: "/x" } };

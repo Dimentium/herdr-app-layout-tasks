@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Show a local HTML file over the tab of the terminal that asks, and take its answer (macOS).
+"""Show a local HTML file over the tab of the terminal that asks, and take its answer.
 
 The page is served on 127.0.0.1 and shown by the mod web-page in an overlay of Herdr. It answers with
 plain requests, relative to its own address:
@@ -14,13 +14,19 @@ Usage:
   herdr-html close ID          dismiss an open page
   herdr-html wait ID           wait for the outcome, then print it
 
-Needs a Herdr with overlays over a tab (overlay.open) and "native_views": true in its settings.json.
-HERDR_APP_BIN names another herdr-app, HERDR_APP_HOME another app folder.
+Needs a Mac with a Herdr that has overlays over a tab (overlay.open) and "native_views": true in its
+settings.json. HERDR_APP_BIN names another herdr-app, HERDR_APP_HOME another app folder.
+
+The same commands work for an agent on another machine that Herdr is connected to. There is no herdr-app
+there, so `open` leaves the page in a folder and puts the name of the folder as a label on the terminal. The
+column Tasks of the Mac sees the label and runs `present`, which fetches the page over the connection of
+Herdr, shows it over the tab of that terminal, and writes the outcome back.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import http.server
 import json
@@ -28,6 +34,7 @@ import mimetypes
 import os
 import re
 import secrets
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -36,27 +43,39 @@ import uuid
 from pathlib import Path
 from urllib.parse import unquote
 
-STATE_ROOT = Path(tempfile.gettempdir()) / "herdr-html"
+STATE_ROOT = Path(tempfile.gettempdir()) / f"herdr-html-{os.getuid()}"
 MOD = "web-page"
+# the label with the folder of a page that waits on another machine; the mod tasks looks for it
+LABEL = "tasks.page"
 # how often the server looks whether its overlay is still open
 LOOK_SECONDS = 2.0
 # looks in a row without an answer from Herdr before the page counts as gone
 LOST_LOOKS = 5
 # looks with its tab on screen before a page that was never asked for counts as broken
 LOAD_LOOKS = 5
+# tries, ten seconds apart, to tell another machine that its page was closed
+TELL_TRIES = 360
 MAX_ANSWER = 32 * 1024 * 1024
+PART = 4 * 1024 * 1024
 FINAL = ("submitted", "dismissed", "error")
+NO_OVERLAYS = "this herdr-app has no overlays over a tab (overlay.open)"
+NO_TAB = "no tab shows the terminal"
+DISMISSED = {"outcome": "dismissed", "value": ""}
 
 
 class HerdrError(Exception):
     pass
 
 
+def app() -> str:
+    return os.environ.get("HERDR_APP_BIN") or "herdr-app"
+
+
 def herdr(*args: str) -> dict:
     """Run a herdr-app command and return its JSON answer."""
     try:
-        res = subprocess.run([os.environ.get("HERDR_APP_BIN") or "herdr-app", *args],
-                             capture_output=True, text=True, check=False, timeout=15)
+        res = subprocess.run([app(), *args], stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8",
+                             check=False, timeout=15)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise HerdrError(str(e)) from e
     try:
@@ -64,10 +83,39 @@ def herdr(*args: str) -> dict:
     except ValueError:
         data = None
     if isinstance(data, dict) and data.get("error"):
-        raise HerdrError(str(data["error"]))
+        message = str(data["error"])
+        if message.startswith("unknown command \"overlay.open\""):
+            message = NO_OVERLAYS
+        raise HerdrError(message)
     if res.returncode != 0 or not isinstance(data, dict):
         raise HerdrError((res.stderr or res.stdout).strip() or "herdr-app gave no answer")
     return data
+
+
+def hc(*args: str, data: str | None = None) -> bytes:
+    """Run a herdr-core command and return what it printed."""
+    stdin = {"stdin": subprocess.DEVNULL} if data is None else {"input": data.encode()}
+    try:
+        res = subprocess.run(["hc", *args], capture_output=True, check=False, timeout=30, **stdin)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise HerdrError(f"hc {args[0]}: {e}") from e
+    if res.returncode != 0:
+        message = (res.stderr or res.stdout).decode(errors="replace").strip() or f"exit {res.returncode}"
+        with contextlib.suppress(ValueError, KeyError, TypeError):
+            message = json.loads(message)["error"]["message"]
+        raise HerdrError(f"hc {args[0]}: {message}")
+    return res.stdout
+
+
+def fetch(machine: str, path: str) -> bytes:
+    """Read a file of another machine, in parts: `hc exec` cuts what a command prints at 8 MB, without an error."""
+    data = b""
+    gone = '[ -r "$0" ] || { echo "$0 is gone" >&2; exit 1; }; '
+    while True:
+        part = hc("exec", "--on", machine, "--", "sh", "-c", f'{gone}tail -c +{len(data) + 1} "$0" | head -c {PART}', path)
+        data += part
+        if len(part) < PART:
+            return data
 
 
 def app_run() -> int:
@@ -89,13 +137,22 @@ def tab_of(terminal: str) -> tuple[str, str]:
         for shown in tab["terminals"]:
             if terminal == shown["terminal"] or terminal in shown.get("sub_agents", []):
                 return space, tab["id"]
-    raise HerdrError(f"no tab shows the terminal {terminal}; pass --target with one that has a tab")
+    raise HerdrError(f"{NO_TAB} {terminal}; pass --target with one that has a tab")
 
 
 def atomic_write(path: Path, text: str) -> None:
     tmp = path.with_name(f"{path.name}.tmp-{os.getpid()}")
     tmp.write_text(text, encoding="utf-8")
     os.replace(tmp, path)
+
+
+def new_folder() -> Path:
+    folder = STATE_ROOT / uuid.uuid4().hex
+    STATE_ROOT.mkdir(mode=0o700, exist_ok=True)
+    if STATE_ROOT.stat().st_uid != os.getuid():
+        raise HerdrError(f"{STATE_ROOT} belongs to another user")
+    folder.mkdir(mode=0o700)
+    return folder
 
 
 # ---- the look of a page ----------------------------------------------------
@@ -158,18 +215,29 @@ def dress(html: str, nonce: str) -> str:
 # ---- the server of one page ------------------------------------------------
 
 
+# In one step, so that nobody reads a part of an answer, and never over an outcome that is there.
+FAR_WRITE = '[ -e "$0" ] && exit 0; umask 077; cat > "$0.part" && mv "$0.part" "$0"'
+
+
+def deliver(spec: dict, outcome: dict) -> None:
+    """Write the outcome where `wait` looks for it: here, and first on the machine of the agent if it is another."""
+    text = json.dumps(outcome, ensure_ascii=False)
+    if far := spec.get("far"):
+        hc("exec", "--on", far["machine"], "-i", "--", "sh", "-c", FAR_WRITE, far["result"], data=text)
+    if not Path(spec["result"]).exists():  # `close` may have written one already
+        atomic_write(Path(spec["result"]), text)
+
+
 class Page(http.server.ThreadingHTTPServer):
     daemon_threads = True
 
     def __init__(self, port: int, spec: dict):
         super().__init__(("127.0.0.1", port), Handler)
-        self.html = Path(spec["html"])
+        self.spec = spec
         self.cwd = Path(spec["cwd"]) if spec["cwd"] else None
-        self.js = spec["js"]
         self.prefix = f"/{secrets.token_urlsafe(18)}/"
         self.origin = f"http://127.0.0.1:{self.server_port}"
         self.loaded = False
-        self.outcome: dict | None = None
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -202,11 +270,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if name:
             return self.file(name)
         try:
-            html = self.server.html.read_text(encoding="utf-8", errors="replace")
+            html = Path(self.server.spec["html"]).read_text(encoding="utf-8", errors="replace")
         except OSError as e:
             return self.reply(500, str(e).encode())
         nonce = secrets.token_urlsafe(12)
-        policy = {} if self.server.js else {"Content_Security_Policy": f"script-src 'nonce-{nonce}'"}
+        policy = {} if self.server.spec["js"] else {"Content_Security_Policy": f"script-src 'nonce-{nonce}'"}
         self.reply(200, dress(html, nonce).encode(), "text/html; charset=utf-8", **policy)
         self.server.loaded = True
 
@@ -229,15 +297,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if name == "link":
             if re.match(r"https?://", body):
                 subprocess.run(["/usr/bin/open", body], check=False)
-        elif self.server.outcome is None:
-            if name == "submit":
-                try:
-                    value = json.loads(body) if body else ""
-                except ValueError:
-                    value = body
-                self.server.outcome = {"outcome": "submitted", "value": value}
-            else:
-                self.server.outcome = {"outcome": "dismissed", "value": ""}
+            return self.reply(204)
+        outcome = DISMISSED
+        if name == "submit":
+            try:
+                value = json.loads(body) if body else ""
+            except ValueError:
+                value = body
+            outcome = {"outcome": "submitted", "value": value}
+        try:
+            deliver(self.server.spec, outcome)
+        except (HerdrError, OSError) as e:
+            # the page stays open with everything in it, so the user can send it again
+            return self.reply(503, str(e).encode())
         self.reply(204)
 
 
@@ -261,60 +333,156 @@ def open_overlay(server: Page, spec: dict) -> str:
     }))["overlay"]
 
 
+def watch(server: Page, spec: dict, overlay: str) -> dict | None:
+    """Serve until the page has an outcome or its overlay is gone. Return an outcome that is not written yet."""
+    result = Path(spec["result"])
+    run = app_run()
+    looked = time.monotonic()
+    lost = unloaded = 0
+    while not result.exists():
+        server.handle_request()
+        if time.monotonic() - looked < LOOK_SECONDS or result.exists():
+            continue
+        looked = time.monotonic()
+        try:
+            tab = next((tab for _, tab in tabs() if tab["id"] == spec["tab"]), None)
+            lost = 0
+        except HerdrError:
+            lost += 1
+            if lost < LOST_LOOKS:
+                continue
+            tab = None
+        if tab and tab.get("overlay") == overlay:
+            # Herdr loads a page when its tab is first shown
+            if not server.loaded and herdr("status").get("tab") == spec["tab"]:
+                unloaded += 1
+            if unloaded == LOAD_LOOKS:
+                return {"outcome": "error", "error": "the page did not load: is \"native_views\" on in settings.json?"}
+            continue
+        if result.exists():
+            return None
+        if lost or app_run() != run:
+            # Not the user: opened again, the page still has what was written in it. A page of another machine
+            # is still asked for there, and the next run of the app shows it again.
+            return None if spec.get("far") else {"outcome": "error", "error": "no such page: Herdr was restarted or is gone"}
+        # closed in Herdr, or with its tab; the tab of another machine can also go with the machine
+        return DISMISSED if tab or not spec.get("far") else None
+    return None
+
+
 def serve(folder: Path) -> int:
     """Show the page and write its outcome; runs in a process of its own until the page closes."""
     spec = json.loads((folder / "page.json").read_text(encoding="utf-8"))
-    result = Path(spec["result"])
-
-    def finish(outcome: dict | None) -> int:
-        # `close` may have written one already
-        if outcome and not result.exists():
-            atomic_write(result, json.dumps(outcome, ensure_ascii=False))
-        return 0
-
     server = bind(spec)
     server.timeout = 0.5
     try:
         overlay = open_overlay(server, spec)
     except HerdrError as e:
-        return finish({"outcome": "error", "error": str(e)})
+        # only here: an agent on another machine still waits, and `present` tries again
+        atomic_write(Path(spec["result"]), json.dumps({"outcome": "error", "error": str(e)}))
+        return 0
     atomic_write(folder / "overlay", overlay)
-    run = app_run()
-    looked = time.monotonic()
-    lost = unloaded = 0
-    outcome = None
-    while outcome is None:
-        server.handle_request()
-        now = time.monotonic()
-        if server.outcome:
-            outcome = server.outcome
-        elif result.exists():
-            break  # `close` wrote it
-        elif now - looked >= LOOK_SECONDS:
-            looked = now
-            try:
-                lost = 0 if any(tab.get("overlay") == overlay for _, tab in tabs()) else LOST_LOOKS + 1
-                # Herdr loads a page when its tab is first shown
-                if not lost and not server.loaded and herdr("status").get("tab") == spec["tab"]:
-                    unloaded += 1
-            except HerdrError:
-                lost += 1
-            if lost > LOST_LOOKS and app_run() != run:
-                # not the user: opened again, the page still has what was written in it
-                outcome = {"outcome": "error", "error": "no such page: Herdr was restarted"}
-            elif lost > LOST_LOOKS:
-                outcome = server.outcome or {"outcome": "dismissed", "value": ""}
-            elif lost == LOST_LOOKS:
-                outcome = {"outcome": "error", "error": "no such page: Herdr is gone"}
-            elif unloaded == LOAD_LOOKS:
-                outcome = {"outcome": "error", "error": "the page did not load: is \"native_views\" on in settings.json?"}
-    finish(outcome)
+    try:
+        outcome = watch(server, spec, overlay)
+    except HerdrError as e:
+        outcome = {"outcome": "error", "error": str(e)}
     time.sleep(0.2)  # the page gets the reply to its answer before it goes
     try:
         herdr("do", "overlay.close", json.dumps({"id": overlay}))
     except HerdrError:
         pass
+    for _ in range(TELL_TRIES if outcome else 0):
+        try:
+            deliver(spec, outcome)
+            break
+        except HerdrError:
+            time.sleep(10)
     return 0
+
+
+def launch(folder: Path, spec: dict, space: str) -> int:
+    """Start the server of a page and wait until its overlay is open. Raises HerdrError when it does not open."""
+    atomic_write(folder / "page.json", json.dumps(spec))
+    with (folder / "log").open("w", encoding="utf-8") as log:
+        server = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "serve", str(folder)],
+                                  stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+    atomic_write(folder / "pid", str(server.pid))
+    while not (folder / "overlay").exists():
+        if server.poll() is not None:
+            state = read_state(folder.name)
+            log = (folder / "log").read_text(encoding="utf-8", errors="replace").strip()
+            if state["outcome"] != "error":
+                break  # answered or closed at once
+            raise HerdrError(log or state["error"])
+        time.sleep(0.05)
+    if spec["follow"]:
+        try:
+            herdr("do", "space.select", json.dumps({"id": space}))
+            herdr("do", "tab.select", json.dumps({"id": spec["tab"]}))
+        except HerdrError as e:
+            print(f"herdr-html: the page is open, but its tab was not shown: {e}", file=sys.stderr)
+    # it loads when its tab is on screen; a page that can't is an error of `wait`
+    print(json.dumps({"id": folder.name, "result": spec["result"]}))
+    return 0
+
+
+# ---- a page of an agent on another machine ---------------------------------
+
+
+def label_of(terminal: str) -> str:
+    return (json.loads(hc("get", terminal, "--json")).get("labels") or {}).get(LABEL, "")
+
+
+def ask(folder: Path, spec: dict, terminal: str) -> int:
+    """On the machine of the agent: leave the page for the Mac that shows this terminal."""
+    asked = label_of(terminal)
+    if asked and read_state(Path(asked).name)["outcome"] == "pending":
+        return fail("this terminal has a page already")
+    shutil.copyfile(spec["html"], folder / "page.html")
+    atomic_write(folder / "page.json", json.dumps({**spec, "asked": terminal}))
+    hc("label", terminal, f"{LABEL}={folder}")
+    # Herdr may be away; the page waits on the label until it comes
+    print(json.dumps({"id": folder.name, "result": spec["result"]}))
+    return 0
+
+
+def unask(folder: Path, terminal: str) -> None:
+    """The outcome is read: the label has done its work, unless it names a newer page."""
+    try:
+        if label_of(terminal) == str(folder):
+            hc("label", terminal, f"{LABEL}=")
+    except HerdrError:
+        pass  # the terminal is gone, and its labels with it
+
+
+def cmd_present(address: str, asked: str) -> int:
+    """On the Mac: show the page that a terminal of another machine asks for. The mod tasks runs this."""
+    machine, _, terminal = address.partition("/")
+    if not terminal:
+        return fail(f"{address} is not a terminal of another machine")
+    try:
+        far = json.loads(fetch(machine, f"{asked}/page.json"))
+        if hc("exec", "--on", machine, "--", "sh", "-c", '[ ! -e "$0" ] || echo yes', far["result"]).strip():
+            return 0  # it has its outcome, and only the label is left
+        html = fetch(machine, f"{asked}/page.html")
+        folder = new_folder()
+    except (HerdrError, ValueError, KeyError) as e:
+        return fail(str(e))
+    (folder / "page.html").write_bytes(html)
+    spec = {
+        **far, "html": str(folder / "page.html"), "cwd": "", "result": str(folder / "result.json"),
+        "store": f"{machine}:{far['store']}", "far": {"machine": machine, "result": far["result"]},
+    }
+    try:
+        space, spec["tab"] = tab_of(address)
+        return launch(folder, spec, space)
+    except HerdrError as e:
+        if NO_TAB in str(e) or NO_OVERLAYS in str(e):
+            # it can never be shown: the agent must not wait for nothing
+            (folder / "result.json").unlink(missing_ok=True)
+            with contextlib.suppress(HerdrError):
+                deliver(spec, {"outcome": "error", "error": str(e)})
+        return fail(str(e))
 
 
 # ---- commands --------------------------------------------------------------
@@ -336,10 +504,11 @@ def alive(folder: Path) -> bool:
 def read_state(page_id: str) -> dict:
     folder = STATE_ROOT / page_id
     try:
-        result = Path(json.loads((folder / "page.json").read_text(encoding="utf-8"))["result"])
+        spec = json.loads((folder / "page.json").read_text(encoding="utf-8"))
+        result = Path(spec["result"])
     except (OSError, ValueError, KeyError):
         return {"outcome": "error", "error": f"no such page: {page_id}"}
-    running = alive(folder)  # asked first: the outcome is written before the process ends
+    running = "asked" in spec or alive(folder)  # asked first: the outcome is written before the process ends
     try:
         data = json.loads(result.read_text(encoding="utf-8"))
         if isinstance(data, dict) and data.get("outcome") in FINAL:
@@ -349,63 +518,58 @@ def read_state(page_id: str) -> dict:
     return {"outcome": "pending"} if running else {"outcome": "error", "error": "no such page: it closed without an outcome"}
 
 
+def take_state(page_id: str) -> dict:
+    """The state for the one who asked; with the outcome the label of another machine goes."""
+    state = read_state(page_id)
+    folder = STATE_ROOT / page_id
+    if state["outcome"] in FINAL and (folder / "page.json").exists():
+        spec = json.loads((folder / "page.json").read_text(encoding="utf-8"))
+        if spec.get("asked"):
+            unask(folder, spec["asked"])
+    return state
+
+
 def cmd_open(args: argparse.Namespace) -> int:
+    here = shutil.which(app()) is not None
     html = Path(args.html).expanduser().resolve()
     if not html.is_file():
         return fail(f"no such file: {html}")
     cwd = Path(args.cwd).expanduser().resolve() if args.cwd else None
     if cwd in (Path("/"), Path.home()):
         return fail("--cwd must not be / or the home folder")
+    if cwd and not here:
+        return fail("--cwd works only on the computer that shows Herdr: keep the page self-contained")
     terminal = args.target or os.environ.get("HC_TERMINAL_ID", "")
+    if not terminal:
+        return fail("not in a terminal of Herdr: pass --target")
     try:
-        if not terminal:
-            raise HerdrError("not in a terminal of Herdr: pass --target")
-        space, tab = tab_of(terminal)
+        space, tab = tab_of(terminal) if here else ("", "")
+        folder = new_folder()
+        result = Path(args.result).expanduser().resolve() if args.result else folder / "result.json"
+        result.unlink(missing_ok=True)
+        spec = {
+            "html": str(html), "cwd": str(cwd) if cwd else "", "js": args.js, "tab": tab, "result": str(result),
+            "size": args.size_percent / 100, "width": args.width, "height": args.height,
+            "close_keys": args.close_keys, "follow": args.follow, "store": args.store or str(html),
+        }
+        return launch(folder, spec, space) if here else ask(folder, spec, terminal)
     except HerdrError as e:
         return fail(str(e))
-    page_id = uuid.uuid4().hex
-    folder = STATE_ROOT / page_id
-    folder.mkdir(parents=True, mode=0o700)
-    result = Path(args.result).expanduser().resolve() if args.result else folder / "result.json"
-    result.unlink(missing_ok=True)
-    atomic_write(folder / "page.json", json.dumps({
-        "html": str(html), "cwd": str(cwd) if cwd else "", "js": args.js, "tab": tab, "result": str(result),
-        "size": args.size_percent / 100, "width": args.width, "height": args.height,
-        "close_keys": args.close_keys, "store": args.store or str(html),
-    }))
-    with (folder / "log").open("w", encoding="utf-8") as log:
-        server = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "serve", str(folder)],
-                                  stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
-    atomic_write(folder / "pid", str(server.pid))
-    while not (folder / "overlay").exists():
-        if server.poll() is not None:
-            state = read_state(page_id)
-            log = (folder / "log").read_text(encoding="utf-8", errors="replace").strip()
-            if state["outcome"] != "error":
-                break  # answered or closed at once
-            return fail(log or state["error"])
-        time.sleep(0.05)
-    if args.follow:
-        try:
-            herdr("do", "space.select", json.dumps({"id": space}))
-            herdr("do", "tab.select", json.dumps({"id": tab}))
-        except HerdrError as e:
-            print(f"herdr-html: the page is open, but its tab was not shown: {e}", file=sys.stderr)
-    # it loads when its tab is on screen; a page that can't is an error of `wait`
-    print(json.dumps({"id": page_id, "result": str(result)}))
-    return 0
 
 
 def cmd_close(page_id: str) -> int:
     folder = STATE_ROOT / page_id
     state = read_state(page_id)
     if state["outcome"] == "pending":
-        state = {"outcome": "dismissed", "value": ""}
-        result = Path(json.loads((folder / "page.json").read_text(encoding="utf-8"))["result"])
-        atomic_write(result, json.dumps(state))
+        state = DISMISSED
+        spec = json.loads((folder / "page.json").read_text(encoding="utf-8"))
+        atomic_write(Path(spec["result"]), json.dumps(state))
         try:
-            # its server sees that the overlay is gone and ends
-            herdr("do", "overlay.close", json.dumps({"id": (folder / "overlay").read_text(encoding="utf-8")}))
+            if spec.get("asked"):
+                unask(folder, spec["asked"])  # the column Tasks closes the page when the label goes
+            else:
+                # its server sees the outcome and ends
+                herdr("do", "overlay.close", json.dumps({"id": (folder / "overlay").read_text(encoding="utf-8")}))
         except (HerdrError, OSError) as e:
             return fail(str(e))
     print(json.dumps(state, ensure_ascii=False))
@@ -413,8 +577,9 @@ def cmd_close(page_id: str) -> int:
 
 
 def cmd_wait(page_id: str) -> int:
-    while (state := read_state(page_id))["outcome"] == "pending":
+    while read_state(page_id)["outcome"] == "pending":
         time.sleep(0.25)
+    state = take_state(page_id)
     print(json.dumps(state, ensure_ascii=False))
     return 1 if state["outcome"] == "error" else 0
 
@@ -444,13 +609,18 @@ def main() -> int:
     for name in ("state", "close", "wait"):
         sub.add_parser(name).add_argument("page_id")
     sub.add_parser("serve").add_argument("folder", type=Path)
+    p_present = sub.add_parser("present")
+    p_present.add_argument("address")
+    p_present.add_argument("folder")
     args = parser.parse_args()
     if args.cmd == "open":
         return cmd_open(args)
     if args.cmd == "serve":
         return serve(args.folder)
+    if args.cmd == "present":
+        return cmd_present(args.address, args.folder)
     if args.cmd == "state":
-        print(json.dumps(read_state(args.page_id), ensure_ascii=False))
+        print(json.dumps(take_state(args.page_id), ensure_ascii=False))
         return 0
     return cmd_close(args.page_id) if args.cmd == "close" else cmd_wait(args.page_id)
 
