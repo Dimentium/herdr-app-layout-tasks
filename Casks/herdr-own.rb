@@ -2,8 +2,8 @@
 # frozen_string_literal: true
 
 cask "herdr-own" do
-  version "0.1.21-1"
-  sha256 "de886dc5d1c5524d27700b637197d144fbac0caafd0e40a852b7ad5b33e2df2d"
+  version "0.1.21+dk.1"
+  sha256 "27c9e778c62daa8534931ceef5533c3762460204453a6e2757fc6b438089ed4e"
 
   url "https://github.com/Dimentium/herdr-app/releases/download/own-#{version}/Herdr-Own-#{version}-macos-arm64.zip"
   name "Herdr Own"

@@ -376,7 +376,7 @@ brew install --cask dimentium/herdr/herdr-own     # later: brew upgrade --cask h
 
 It goes to `~/Applications/Herdr Own.app`, next to the official app, and uses the same settings. Quit the
 official app before you open it, and open it again after an upgrade. It does not update itself. For a new
-release, change `version` and `sha256` in `Casks/herdr-own.rb`.
+release (`scripts/release-own` in the fork), change `version` and `sha256` in `Casks/herdr-own.rb`.
 
 ```sh
 tools/html-overlay/herdr-html open --html page.html --js     # prints {"id", "result"}
