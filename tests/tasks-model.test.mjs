@@ -130,6 +130,11 @@ console.log("model: all checks passed");
   assert.deepEqual(m.attend(["a", "b"], { a: "done", b: "done" }, { a: "working", b: "done" }, "x"), ["b"]);
   assert.deepEqual(m.attend(["a", "b"], { a: "done", b: "done" }, { b: "done" }, "x"), ["b"]);
   assert.equal(m.attend(["a"], { a: "done" }, { a: "done" }, "x"), null);
+  // left without an answer: a blocked one goes to the end, a done one was seen
+  const two = { a: "done", b: "blocked", c: "done" };
+  assert.deepEqual(m.attend(["a", "b"], two, two, "b"), ["a"]);
+  assert.deepEqual(m.attend(["a"], two, two, "x"), ["b", "a"]);
+  assert.equal(m.attend(["b", "a"], two, two, "x"), null);
   // the jump: the newest agent of the stack that is there and has no focus, else the space home
   const A = (...ids) => ids.map((address) => ({ address, space: `s-${address}`, focused: false }));
   const to = (...a) => { const r = m.jump(...a); return r && (r.agent?.address ?? `space ${r.space}`); };

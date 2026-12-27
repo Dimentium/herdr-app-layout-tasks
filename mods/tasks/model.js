@@ -249,8 +249,8 @@ export function farPages(terms, panes, spaces) {
 // and at this one; `active`: the agent that has the focus, or a list of them. An agent that starts to ask goes on top
 // (not the one with the focus, and not one that the last look did not know: after a start of the
 // mod its earlier status is not known). An agent leaves the stack when it gets the focus, when it
-// no longer asks, and when it is gone. A page waits until it is answered: once you leave it, it goes to the
-// end, after those that you have not seen. null: nothing changes.
+// no longer asks, and when it is gone. A blocked agent or page waits until it is answered: once you leave
+// it, it goes to the end, after those that you have not seen. null: nothing changes.
 export function attend(stack, before, now, active) {
   const shown = [active].flat();
   let next = stack.filter((id) => !shown.includes(id) && ASKS.includes(now[id]));
@@ -258,7 +258,7 @@ export function attend(stack, before, now, active) {
     if (shown.includes(id) || !(id in before)) continue;
     if (ASKS.includes(now[id]) && !ASKS.includes(before[id])) next = [...next.filter((x) => x !== id), id];
   }
-  const left = Object.keys(now).filter((id) => id.startsWith(pageOf("")) && now[id] && !shown.includes(id) && !next.includes(id));
+  const left = Object.keys(now).filter((id) => now[id] === "blocked" && !shown.includes(id) && !next.includes(id));
   next = [...left, ...next];
   return next.length === stack.length && next.every((id, i) => id === stack[i]) ? null : next;
 }
