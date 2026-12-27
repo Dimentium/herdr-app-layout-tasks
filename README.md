@@ -110,7 +110,7 @@ To go back: delete the links, and move the `.bak` files back.
 | `ctrl-tab`, `ctrl-shift-tab` | `tasks.next_tab`, `tasks.prev_tab` | The next and the previous tab of the shown space. They stop at the last and at the first tab |
 | `f10` | `tasks.mark` | Put the mark "needs attention" on the shown space, or take it off |
 | `f11` | `tasks.back` | Go to the space that was shown before this one |
-| `f12` | `tasks.attention` | Go to the newest agent that asked for you (blocked or done), or page that waits for your answer, and that you have not shown since: to its space, its tab and its pane. If there is none, go to the space "home" |
+| `f12` | `tasks.attention` | Go to the newest agent that asked for you (blocked or done), or page that waits for your answer, and that you have not shown since: to its space, its tab and its pane. A page that you leave without an answer goes to the end of this queue. If there is none, go to the space "home" |
 | `ctrl-b` | `tasks.menu` | The menu of the shown space. The key again closes it |
 | `cmd-shift-n` | `tasks.new_home` | A new space in your home folder, on the machine of the shown space (this computer, or the machine of an ssh space) |
 | - | `tasks.next_task`, `tasks.prev_task` | The next and the previous group. No key is set |

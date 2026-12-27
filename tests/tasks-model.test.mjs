@@ -166,6 +166,12 @@ console.log("model: all checks passed");
   // shown: it leaves; another tab of the same space does not count as shown
   assert.deepEqual(look(state, stack, S("t3"), { t2: "o1" })[1], ["page:t2"]);
   assert.deepEqual(look(state, stack, S("t2"), { t2: "o1" })[1], []);
+  // left without an answer: it goes to the end, and stays there once
+  [state, stack] = look(state, stack, S("t2"), { t2: "o1" });
+  assert.deepEqual(look(state, stack, S("t1"), { t2: "o1" })[1], ["page:t2"]);
+  const asking = { a: "done", "page:t2": "blocked" };
+  assert.deepEqual(m.attend(["a"], asking, asking, "x"), ["page:t2", "a"]);
+  assert.equal(m.attend(["page:t2", "a"], asking, asking, "x"), null);
   // answered: the overlay is gone
   assert.deepEqual(look(state, stack, S("t1", null), { t2: "o1" })[1], []);
   // pages of other machines: the label on the terminal, the tab of it or of the agent that started it
