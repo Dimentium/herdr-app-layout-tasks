@@ -123,7 +123,16 @@ Apple Silicon.
 5. Quit the official Herdr and open `~/Applications/Herdr Own.app`. macOS can ask once if you want to open
    an app from the internet. For the name `Herdr`, macOS opens the official app.
 
-6. Start the agents again, and ask one: `webrev README.md`. The page opens over its tab, and the agent gets
+6. Optional: give the agents a shared memory of tasks and knowledge,
+   [lorebook-keeper](https://github.com/Dimentium/lorebook-keeper). Install `lb` first, as its README says.
+
+   ```sh
+   git clone https://github.com/Dimentium/lorebook-keeper.git
+   cd lorebook-keeper
+   ./install.sh pi claude codex     # the agents that you use
+   ```
+
+7. Start the agents again, and ask one: `webrev README.md`. The page opens over its tab, and the agent gets
    your answer.
 
 On another machine that Herdr is connected to, only steps 2 and 4 are needed, without `install.sh`: a
