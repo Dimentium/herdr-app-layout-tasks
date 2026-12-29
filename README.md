@@ -17,7 +17,7 @@ The repository has these parts:
 | `mods/web-page/` | The mod that shows a web page for `tools/html-overlay/herdr-html` |
 | `mods/status-block/` | The mod for the status block: a cat that taps while agents work, and the limits of your AI accounts |
 | `mods/status-block/usage/` | The usage scripts for Claude, Codex and DeepSeek |
-| `themes/catppuccin-mocha.json` | A dark theme |
+| `themes/` | Analyzed Light and Dark from [agterm](https://github.com/umputun/agterm) ([license](docs/agterm-LICENSE)), and Catppuccin Mocha |
 | `keys.tasks.json` | The keys of the layout. You add them to your `keys.json` |
 | `install.sh` | Links the files above into the folder of herdr-app |
 | `Casks/herdr-own.rb` | A Homebrew cask for a build of herdr-app that can show web pages |
@@ -49,7 +49,7 @@ cd herdr-app-layout-tasks
 
 - `layouts/tasks.json`
 - `mods/tasks`, `mods/status-block` and `mods/web-page`
-- `themes/catppuccin-mocha.json`
+- `themes/analyzed-light.json`, `themes/analyzed-dark.json` and `themes/catppuccin-mocha.json`
 
 Other files in these folders stay as they are. If a file is in the way, the script renames it to
 `<name>.bak-<time>`. It never deletes a file. A second run changes nothing. Move a backup of a mod out of
@@ -59,6 +59,15 @@ The script never edits `keys.json`, `settings.json` or `shared.json`. Add the en
 `keys.tasks.json` to your `keys.json` yourself: the entries of `global` to the section `global`, and
 the entries of `layout:tasks` to the section `layout:tasks`. The script says if they are missing.
 Then show the layout with `f12`, or with the layout switch of the app.
+
+To switch between the Analyzed themes with the system appearance, set `theme` in the app's
+`settings.json`. This applies to all layouts without their own theme.
+
+```json
+{
+  "theme": { "light": "analyzed-light", "dark": "analyzed-dark" }
+}
+```
 
 The script runs from a normal clone, not from a git worktree, because the links point into the clone.
 Do not move or delete the clone after the install. The app saves `gpui-kit.d.ts` and `jsconfig.json`

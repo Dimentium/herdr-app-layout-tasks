@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Links the layout `tasks`, its mods and its theme into the folder of herdr-app
+# Links the layout `tasks`, its mods and the themes into the folder of herdr-app
 # (~/.config/herdr-app, or $HERDR_APP_HOME), entry by entry:
 #
 #   layouts/*.json  ->  <app folder>/layouts/
@@ -79,7 +79,7 @@ if [ ! -d "$APP_DIR" ]; then
     exit 1
 fi
 
-# The mods and the theme first: the layout names them, and it must not be read before they are there.
+# Install the mods and themes before the app reads the layout.
 for kind in mods themes layouts; do
     echo "$kind:"
     if [ ! -d "$REPO/$kind" ]; then
