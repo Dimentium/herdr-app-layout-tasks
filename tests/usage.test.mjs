@@ -189,10 +189,22 @@ const bundled = (name) => fileURLToPath(new URL(`../mods/status-block/usage/${na
   assert.doesNotMatch(d.stdout + d.stderr, /SECRET-KEY/);
 
   const line = (provider, hours) => JSON.stringify({ type: "message", timestamp: new Date(Date.now() - hours * 3600e3).toISOString(), message: { provider } });
+  const now = Date.now();
+  const subagent = JSON.stringify({ type: "message", timestamp: new Date(now).toISOString(), message: {
+    role: "toolResult", toolName: "subagent", details: { results: [
+      { model: "unused/model", messages: [] },
+      { messages: [
+        { role: "assistant", provider: "expired", timestamp: now - 25 * 3600e3 },
+        { role: "assistant", provider: "deepseek", timestamp: now - 3600e3 },
+        { role: "toolResult", provider: "ignored", timestamp: now },
+      ] },
+    ] },
+  } });
   writeFileSync(join(env.HOME, ".pi/agent/sessions/a/s.jsonl"),
-    [line("deepseek", 30), line("anthropic", 5), line("anthropic", 2), '{"type":"message","message":{}}', '{"half'].join("\n"));
+    [line("deepseek", 30), line("anthropic", 5), line("anthropic", 2), subagent, '{"type":"message","message":{}}', '{"half'].join("\n"));
   const p = parseProviders((await run(bundled("pi-providers.sh"), [], { timeout: 20000, env })).stdout);
-  assert.deepEqual(Object.keys(p), ["anthropic"]);
+  assert.deepEqual(Object.keys(p).sort(), ["anthropic", "deepseek"]);
+  assert.ok(Math.abs(now - 3600e3 - p.deepseek) < 1000);
   assert.ok(Math.abs(Date.now() - 2 * 3600e3 - p.anthropic) < 5000);
 }
 console.log("other scripts passed");

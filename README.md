@@ -371,8 +371,8 @@ there. The machine needs `jq` and `curl`, but no copy of this repository. Only t
 that machine does not answer, the block asks here.
 
 **Pi.** herdr-app sees that an agent is Pi, but not which provider it uses. The block reads the names of
-the providers from the session files of Pi (`~/.pi/agent/sessions`) on this computer. It does not know the
-providers of Pi on another machine.
+the providers from the session files of Pi (`~/.pi/agent/sessions`) on this computer. It also counts
+subagent answers saved in the parent session. It does not know the providers of Pi on another machine.
 
 **The logins.** The scripts read a login that is already there. They never renew it, because that would log
 the agent out. A login goes only to its own service, on the standard input of `curl`. The scripts never

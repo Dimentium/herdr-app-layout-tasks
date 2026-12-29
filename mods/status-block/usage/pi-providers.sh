@@ -7,7 +7,16 @@ PATH="${PATH}:/opt/homebrew/bin:/usr/local/bin:${HOME}/.local/bin"
 
 # The last line of a file can be half written: `fromjson?` passes over it.
 find "$HOME/.pi/agent/sessions" -name '*.jsonl' -mtime -1 -exec jq -Rnc '
+    # Pi runs subagents without session files. Their answers are in the parent tool result.
+    def answers:
+        if .message.toolName == "subagent" then
+            .message.details.results[]?.messages[]?
+            | select(.role == "assistant" and (.timestamp | type) == "number")
+            | {provider, timestamp: (.timestamp / 1000 | floor | todate)}
+        else {provider: .message.provider, timestamp} end;
+
     (now - 86400 | todate) as $after
-    | reduce (inputs | fromjson? | select(.type == "message" and .message.provider != null and .timestamp > $after)) as $m
-        ({}; .[$m.message.provider] |= ([., $m.timestamp] | max))
+    | reduce (inputs | fromjson? | select(.type == "message") | answers
+        | select((.provider | type) == "string" and .timestamp > $after)) as $m
+        ({}; .[$m.provider] |= ([., $m.timestamp] | max))
 ' {} +
